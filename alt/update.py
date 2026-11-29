@@ -308,6 +308,7 @@ def update_by_year(sp, limiter, ckpt, dates, lookback_dates, dry_run=False):
         "warnings": [],
         "done_dates": [],
         "refreshed_dates": [],
+        "pending_dates": [],
     }
     lb = set(lookback_dates or [])
     for d in dates:
@@ -318,7 +319,11 @@ def update_by_year(sp, limiter, ckpt, dates, lookback_dates, dry_run=False):
         agg["added"] += r["added"]
         agg["errors"].extend(r.get("errors", []))
         agg["warnings"].extend(r.get("warnings", []))
-        if not r["ok"]:
+        pending = list(r.get("pending_dates") or [])
+        if pending:
+            # R2303：源端当日未发布 → 不计 done/refreshed、不判失败
+            agg["pending_dates"].extend(pending)
+        elif not r["ok"]:
             agg["ok"] = False
         elif not r.get("skipped"):
             # ⚠ 纯快照表的日期记入 done_dates 而非 refreshed_dates：
@@ -660,6 +665,8 @@ def run(
                 )
             if r.get("refreshed_dates"):
                 print(f"      复核刷新: {r['refreshed_dates']}")
+            if r.get("pending_dates"):
+                print(f"      待发布: {r['pending_dates']}（源端未发布，不计失败）")
             for w in r.get("warnings", [])[:2]:
                 print(f"      [提示] {str(w)[:110]}")
             for e in r.get("errors", [])[:2]:
@@ -695,6 +702,9 @@ def run(
         f"（新增 {sum(r['added'] for r in results):,}） | 耗时 {dur:.1f}s"
     )
     print(f"  {limiter.status_str()}")
+    n_pending = sum(len(r.get("pending_dates") or []) for r in results)
+    if n_pending:
+        print(f"  待发布 {n_pending} 个日期（源端未发布，不记失败）")
 
     fails = [r for r in ran if not r["ok"]]
     if fails:

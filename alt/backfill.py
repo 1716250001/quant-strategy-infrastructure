@@ -158,6 +158,22 @@ def is_window_error(err) -> bool:
     return any(k in s for k in _WINDOW_ERR_SIGNS)
 
 
+def is_source_schema_error(err) -> bool:
+    """该错误是否表示「源端当日未发布 / 列集暂不可用」（可 pending）。
+
+    实测形态（pandas 3.0.3 + akshare 1.18.95）：源端当日无数据时，
+    akshare 内部 `df[[12 列]]` 列选择抛
+    `KeyError: "None of [Index(['合约标的代码', ...])] are in the [columns]"`。
+
+    ⚠ `AltRateLimiter.call` 把异常压成 `f"{类型}: {str(e)[:160]}"`，
+      完整短语可能被截断，故只匹配这两个前缀特征，不做整句匹配。
+      `set_index` 形态（`None of ['a'] are in the columns`）不含
+      `None of [Index(` ⇒ 不会被误判为"未发布"。
+    """
+    s = str(err)
+    return s.startswith("KeyError") and "None of [Index(" in s
+
+
 def _range_windows(sp):
     """区间表（range_params）的建库分段：**按年**枚举（R-19 隐式分页 ⇒ ≤1 年/段）。
 
@@ -318,6 +334,7 @@ def run_spec(
         "window_out": False,
         "errors": [],
         "warnings": [],
+        "pending_dates": [],
     }
 
     # —— mode="list"（按标的列表逐只拉）不属于本引擎 ——
@@ -505,6 +522,17 @@ def run_spec(
             res["ok"] = True
             res["warnings"].append(f"已超出源端保留窗口，该日期永久不可补：{str(err)[:90]}")
             ckpt.mark_done(sp.name, key)
+            return res
+        if is_source_schema_error(err):
+            # R2303：源端当日未发布（或列集暂不可用）→ 最新日 pending：
+            # 不计失败、**不记断点**（下次运行自动重试补齐）。
+            # 非当日一律按 schema 漂移硬失败（避免过期日期被永久吞掉）。
+            if str(target_date) == datetime.now().strftime("%Y%m%d"):
+                res["ok"] = True
+                res["pending_dates"] = [target_date]
+                res["warnings"].append(f"[PENDING] 源端当日未发布或列集暂不可用：{str(err)[:90]}")
+                return res
+            res["errors"].append(f"[SCHEMA_DRIFT] 源端列集不可用（非当日）：{err}")
             return res
         res["errors"].append(err)
         return res

@@ -36,6 +36,7 @@ from config import (
     FUND_NAV_DIR,
     FUND_NAV_LOOKBACK_DAYS,
     FUND_NAV_PAGE_SIZE,
+    FUND_NAV_PUBLISH_CUTOFF,
     INTRADAY_RATE_INTERVAL,
     META_DIR,
 )
@@ -170,6 +171,47 @@ def _in_scope(ts_code, allowed_of):
 
 
 # ============================================================
+# 最新日「待发布」判定（R2303）
+# ============================================================
+_CUTOFF_WARNED = False
+
+
+def _now():
+    """当前时间（模块级，供测试 monkeypatch）。"""
+    return datetime.now()
+
+
+def _is_pending_latest(d, first_ok, is_latest, now=None):
+    """最新交易日的空返回是否属于「源端尚未发布」（pending）。
+
+    判据（四重限定，缺一不可）：
+      - 仅回溯窗口**最后一日**：历史日空返回一律计失败（次日自然升级）；
+      - `first_ok=True`：首页调用失败必须计失败，不能被 pending 吞掉；
+      - 该日 == 今天：`--date` 指定历史日时不适用；
+      - 当前时刻早于 `FUND_NAV_PUBLISH_CUTOFF`（默认 20:30）。
+
+    配置解析失败 ⇒ 打印一次告警并返回 False（退化为「永不 pending」）。
+    """
+    global _CUTOFF_WARNED
+    if not is_latest or not first_ok:
+        return False
+    now = now or _now()
+    if str(d) != now.strftime("%Y%m%d"):
+        return False
+    try:
+        cutoff = datetime.strptime(str(FUND_NAV_PUBLISH_CUTOFF), "%H:%M")
+    except (TypeError, ValueError):
+        if not _CUTOFF_WARNED:
+            _CUTOFF_WARNED = True
+            print(
+                f"  [WARN] FUND_NAV_PUBLISH_CUTOFF={FUND_NAV_PUBLISH_CUTOFF!r} "
+                f"无法解析为 HH:MM → pending 判定已禁用（最新日空返回按失败处理）"
+            )
+        return False
+    return (now.hour * 60 + now.minute) < (cutoff.hour * 60 + cutoff.minute)
+
+
+# ============================================================
 # 主流程
 # ============================================================
 
@@ -184,9 +226,11 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
         end_date: 回溯截止日 YYYYMMDD (默认: 最新)
 
     返回:
-        dict：`{"fail", "ok", "failed_days", "partial_days", "day_status",
-        "rows", "partitions", "dry_run"}`；`fail>0` 由 CLI 转 rc=1（D4/F1）。
-        `failed_days` = 交易日 None/空返回；`partial_days` = 分页触顶。
+        dict：`{"fail", "ok", "failed_days", "partial_days", "pending_days",
+        "day_status", "rows", "partitions", "dry_run"}`；`fail>0` 由 CLI 转
+        rc=1（D4/F1）。`failed_days` = 交易日 None/空返回；`partial_days` =
+        分页触顶；`pending_days` = 最新交易日空返回且当前时刻早于发布阈值
+        （源端尚未发布，不计 fail，下次运行自动重拉）。
     """
     if lookback_days is None:
         lookback_days = FUND_NAV_LOOKBACK_DAYS
@@ -209,6 +253,7 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
             "ok": 0,
             "failed_days": [],
             "partial_days": [],
+            "pending_days": [],
             "day_status": {},
             "rows": 0,
             "partitions": 0,
@@ -226,12 +271,22 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
     # ---- 拉取回溯窗口内所有净值（D4：逐日状态 + max_pages）----
     chunks = []
     day_status = {}
-    failed_days, partial_days = [], []
+    failed_days, partial_days, pending_days = [], [], []
     for i, d in enumerate(dates):
         df, pages, truncated, first_ok = fetch_nav_by_date(
             pro, limiter, d, max_pages=FUND_NAV_MAX_PAGES
         )
         if df is None or df.empty:
+            # R2303：最新交易日 + 首页成功 + 空 + 未到发布阈值 ⇒ pending，
+            # 不计失败；其余空返回一律 failed（历史日次日会自动升级）。
+            if _is_pending_latest(d, first_ok, i == len(dates) - 1):
+                day_status[d] = "pending"
+                pending_days.append(d)
+                print(
+                    f"  [{i + 1}/{len(dates)}] {d}: pending"
+                    f"（源端未发布，阈值 {FUND_NAV_PUBLISH_CUTOFF}）"
+                )
+                continue
             reason = "调用失败" if not first_ok else "空返回"
             day_status[d] = "failed"
             failed_days.append(d)
@@ -259,9 +314,10 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
         fail = len(failed_days) + len(partial_days)
         return {
             "fail": fail,
-            "ok": 0,
+            "ok": len(dates) - len(failed_days) - len(partial_days) - len(pending_days),
             "failed_days": failed_days,
             "partial_days": partial_days,
+            "pending_days": pending_days,
             "day_status": day_status,
             "rows": 0,
             "partitions": 0,
@@ -292,9 +348,10 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
         print("\n  [DRY-RUN] 跳过写入")
         return {
             "fail": len(failed_days) + len(partial_days),
-            "ok": len(day_status) - len(failed_days) - len(partial_days),
+            "ok": len(dates) - len(failed_days) - len(partial_days) - len(pending_days),
             "failed_days": failed_days,
             "partial_days": partial_days,
+            "pending_days": pending_days,
             "day_status": day_status,
             "rows": 0,
             "partitions": 0,
@@ -351,6 +408,9 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
         print(f"    失败日: {failed_days[:5]}")
     if partial_days:
         print(f"    截断日: {partial_days[:5]}")
+    print(f"  待发布日:       {len(pending_days)}（源端未发布，不计失败）")
+    if pending_days:
+        print(f"    待发布日: {pending_days[:5]}")
     print(f"  失败分区:       {part_fail}")
     print(f"  新增行数:       {new_rows}")
     print(f"  总请求:         {limiter.total_requests}")
@@ -359,9 +419,10 @@ def run_fund_nav_update(dry_run=False, lookback_days=None, end_date=None):
 
     return {
         "fail": fail,
-        "ok": len(dates) - len(failed_days) - len(partial_days),
+        "ok": len(dates) - len(failed_days) - len(partial_days) - len(pending_days),
         "failed_days": failed_days,
         "partial_days": partial_days,
+        "pending_days": pending_days,
         "day_status": day_status,
         "rows": new_rows,
         "partitions": updated,

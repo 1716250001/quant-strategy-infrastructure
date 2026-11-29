@@ -387,6 +387,16 @@ def merge_append(path, new_df, subset, sort_by=None, keep="last"):
 def _merge_append_locked(path, new_df, keys, sort_by, keep):
     if os.path.exists(path):
         existing = pd.read_parquet(path)
+        # R2303：既有分区缺少去重键 ⇒ 显式 SCHEMA_DRIFT。
+        # 该分支原本必然由 pandas 抛裸 KeyError（"None of [...] are in the
+        # columns"），堆栈不可诊断；改为带两侧列集的消息，成功路径零变化。
+        if keys:
+            missing = [c for c in keys if c not in existing.columns]
+            if missing:
+                raise KeyError(
+                    f"[SCHEMA_DRIFT] 既有分区缺少去重键 {missing} | file={path} | "
+                    f"既有列={list(existing.columns)} | 传入列={list(new_df.columns)}"
+                )
         # schema 对齐基准（2026-10-11）：以**既有文件**的 arrow schema 为权威，
         # 写盘时按其列序/类型落盘 —— 否则 pandas 往返会引入跨分区漂移
         # （实证 dividend.stk_bo_rate `double`→`null`、namechange.end_date
