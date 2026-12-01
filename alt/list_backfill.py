@@ -77,9 +77,9 @@ from alt.config import (
     assert_writable,
     ensure_alt_dirs,
 )
+from alt.net import init_network_timeouts
 from alt.rate import AltRateLimiter
 from alt.urls import guess_url
-from alt.us_backfill import SOCKET_TIMEOUT, _patch_requests_timeout
 from common.parquet_store import list_parquet_files
 
 
@@ -934,7 +934,6 @@ def run(
 
     limiter = AltRateLimiter(dry_run=False, verbose=verbose)
     ckpt = AltCheckpoint()
-    _patch_requests_timeout(SOCKET_TIMEOUT)  # akshare 的 requests 无超时会长挂起（us 实测）
 
     dest_dir = None
     if rebuild:
@@ -1246,6 +1245,8 @@ def main(argv=None):
         help="分段停机点 HH:MM（到点不再发起新批次，在途批次完成并落盘后退出 0）",
     )
     args = ap.parse_args(argv)
+
+    init_network_timeouts()  # requests + socket/urllib 双覆盖（REQ-20261201-02）
 
     if args.status:
         if args.json_out:

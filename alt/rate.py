@@ -22,6 +22,8 @@ from alt.config import (
     ALT_BACKOFF_STEPS,
     ALT_MAX_RETRY,
     ALT_SILENCE_ON_BLOCK,
+    ALT_TIMEOUT_ATTEMPTS,
+    ALT_WATCHDOG_TIMEOUT,
     host_tier,
     rate_for_url,
 )
@@ -87,6 +89,21 @@ def is_transient_error(exc) -> bool:
     return any(k.lower() in s.lower() for k in _TRANSIENT_SIGNS)
 
 
+def is_timeout_error(exc) -> bool:
+    """是否属于超时类（REQ-20261201-02）。
+
+    按异常**类型**判定，不依赖 _BLOCK_SIGNS/_TRANSIENT_SIGNS 字符串表：
+    `TimeoutError` / 类型名含 Timeout（requests 的 ReadTimeout/ConnectTimeout 等）
+    / 文本含 timed out 或 timeout（urllib 包装后的 URLError 等）。
+    """
+    if isinstance(exc, TimeoutError):
+        return True
+    if "timeout" in type(exc).__name__.lower():
+        return True
+    s = str(exc).lower()
+    return "timed out" in s or "timeout" in s
+
+
 def is_block_error(exc) -> bool:
     """是否属于"被上游拦截"（而非接口本身出错）
 
@@ -106,9 +123,12 @@ def is_block_error(exc) -> bool:
 class AltRateLimiter:
     """akshare 专用限流器（按域名档位 + 被拦静默）"""
 
-    def __init__(self, dry_run=False, verbose=True):
+    def __init__(self, dry_run=False, verbose=True, watchdog_timeout=None):
         self.dry_run = dry_run
         self.verbose = verbose
+        self.watchdog_timeout = float(
+            watchdog_timeout if watchdog_timeout is not None else ALT_WATCHDOG_TIMEOUT
+        )
         self._lock = threading.RLock()
         self._next_at = {}  # tier -> 下次可发请求的时刻
         self._blocked_until = 0.0  # 全局静默截止（被拦后设置）
@@ -118,6 +138,7 @@ class AltRateLimiter:
             "fail": 0,
             "blocked": 0,
             "retries": 0,
+            "timeouts": 0,
             "silence_seconds": 0.0,
             "by_tier": {},
         }
@@ -171,6 +192,31 @@ class AltRateLimiter:
         return 0.0
 
     # ---------- 调用包装 ----------
+    def _call_with_watchdog(self, fn):
+        """daemon 线程 + join(timeout) 执行 fn（REQ-20261201-02）。
+
+        为什么不用 signal（Windows 无）与 ThreadPoolExecutor（退出仍 join 挂起线程）；
+        daemon 线程超时后按**有界泄漏**处理，不阻塞解释器退出。
+        """
+        box = {}
+
+        def _target():
+            try:
+                box["result"] = fn()
+            except Exception as exc:  # 原样带回主线程重抛
+                box["error"] = exc
+
+        th = threading.Thread(target=_target, name="alt-fetch-watchdog", daemon=True)
+        th.start()
+        th.join(self.watchdog_timeout)
+        if th.is_alive():
+            raise TimeoutError(
+                f"watchdog {self.watchdog_timeout:.1f}s 未返回（后台线程已放弃，daemon 不阻塞退出）"
+            )
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
     def call(self, fn, url, *args, dry_run_note="", **kwargs):
         """执行一次 akshare 调用，带限流 + 重试 + 风控静默。
 
@@ -186,10 +232,20 @@ class AltRateLimiter:
         for attempt in range(1, ALT_MAX_RETRY + 1):
             self.wait(url)  # 限流等待（原赋值 wait_s 未被使用，保留调用本身）
             try:
-                result = fn()
+                result = self._call_with_watchdog(fn)
                 self.stats["success"] += 1
                 return result, True, ""
             except Exception as e:
+                # REQ-20261201-02：Timeout 分支先于 block/transient。
+                # 超时最多 2 次尝试（1 次重试）；耗尽即失败并计入 stats["timeouts"]。
+                if is_timeout_error(e):
+                    if attempt < ALT_TIMEOUT_ATTEMPTS:
+                        self.stats["retries"] += 1
+                        continue
+                    self.stats["fail"] += 1
+                    self.stats["timeouts"] += 1
+                    return None, False, f"{type(e).__name__}: {str(e)[:160]}"
+
                 blocked = is_block_error(e)
                 transient = is_transient_error(e)
 
@@ -221,6 +277,6 @@ class AltRateLimiter:
         tiers = " ".join(f"{k}:{v['requests']}" for k, v in s["by_tier"].items())
         return (
             f"请求 {s['requests']} | 成功 {s['success']} | 失败 {s['fail']} | "
-            f"被拦 {s['blocked']} | 重试 {s['retries']} | "
+            f"被拦 {s['blocked']} | 重试 {s['retries']} | 超时 {s['timeouts']} | "
             f"静默 {s['silence_seconds']:.0f}s | 档位[{tiers}]"
         )

@@ -290,10 +290,11 @@ def update_single(sp, limiter, ckpt, dry_run=False):
     return run_spec(sp, limiter, ckpt, dry_run=dry_run, force=True, verbose=True, **kw)
 
 
-def update_by_year(sp, limiter, ckpt, dates, lookback_dates, dry_run=False):
+def update_by_year(sp, limiter, ckpt, dates, lookback_dates, dry_run=False, deadline=None):
     """by_year 布局：逐日期拉取并追加。
 
     复核窗口内的日期用 force=True 强制重拉（修"断点已记但数据残缺"）。
+    deadline：总预算（R2：日期级也要检查，防一张积压多日的表跑穿预算）。
     """
     agg = {
         "table": sp.name,
@@ -309,9 +310,20 @@ def update_by_year(sp, limiter, ckpt, dates, lookback_dates, dry_run=False):
         "done_dates": [],
         "refreshed_dates": [],
         "pending_dates": [],
+        "deadline_hit": False,
+        "unexecuted_dates": [],
     }
     lb = set(lookback_dates or [])
-    for d in dates:
+    for idx, d in enumerate(dates):
+        if deadline is not None and deadline.expired():
+            rest = list(dates[idx:])
+            agg["ok"] = False
+            agg["deadline_hit"] = True
+            agg["unexecuted_dates"] = rest
+            agg["errors"].append(
+                f"[DEADLINE] 总预算耗尽（剩余 {len(rest)} 个日期未执行: {rest[:5]}）"
+            )
+            break
         force = d in lb
         r = run_spec(sp, limiter, ckpt, dry_run=dry_run, force=force, verbose=False, target_date=d)
         agg["requests"] += r["requests"]
@@ -533,6 +545,23 @@ def _read_all(sp):
 # ============================================================
 # 五、主流程
 # ============================================================
+class _Deadline:
+    """总预算（REQ-20261201-02）：minutes<=0 表示不限制。"""
+
+    def __init__(self, minutes):
+        self.minutes = float(minutes or 0)
+        self.enabled = self.minutes > 0
+        self.expires_at = time.monotonic() + self.minutes * 60 if self.enabled else None
+
+    def expired(self):
+        return bool(self.enabled and time.monotonic() >= self.expires_at)
+
+    def remaining(self):
+        if not self.enabled:
+            return None
+        return max(0.0, self.expires_at - time.monotonic())
+
+
 def run(
     tier=None,
     only=None,
@@ -541,6 +570,7 @@ def run(
     force=False,
     verbose=True,
     rotate_budget=None,
+    deadline_min=90,
 ):
     ensure_alt_dirs()
 
@@ -590,6 +620,7 @@ def run(
     print("=" * 92)
 
     limiter = AltRateLimiter(dry_run=dry_run, verbose=verbose)
+    deadline = _Deadline(deadline_min)
 
     results = []
     t_start = time.time()
@@ -606,7 +637,37 @@ def run(
 
     with guard:
         for i, (sp, p) in enumerate(plans, 1):
-            head = f"[{i}/{len(plans)}] {sp.name:<26} {p['action']:<7}"
+            # ── 表间总预算检查（REQ-20261201-02）──
+            # 只拦截会真正耗时（action != "skip"）的表；全剩 skip 时照常收尾。
+            rest_non_skip = [s.name for s, q in plans[i - 1 :] if q["action"] != "skip"]
+            if deadline.expired() and rest_non_skip:
+                print(
+                    f"[{datetime.now():%H:%M:%S}] ⚠ 总预算耗尽"
+                    f"（--deadline-min {deadline.minutes:g}）：未执行 {len(rest_non_skip)} 张"
+                )
+                for n in rest_non_skip:
+                    print(f"      - {n}")
+                # R1：独立哨兵（**不得**复用 skip，否则 failed 为空、rc=0）
+                results.append(
+                    {
+                        "table": "<deadline>",
+                        "action": "deadline",
+                        "requests": 0,
+                        "rows": 0,
+                        "added": 0,
+                        "ok": False,
+                        "errors": [],
+                        "warnings": [],
+                        "reason": "总预算耗尽",
+                        "unexecuted": rest_non_skip,
+                    }
+                )
+                break
+
+            head = (
+                f"[{datetime.now():%H:%M:%S}] "
+                f"[{i}/{len(plans)}] {sp.name:<26} {p['action']:<7}"
+            )
             if p["action"] == "skip":
                 print(f"{head} — {p['reason'][:70]}")
                 results.append(
@@ -628,6 +689,7 @@ def run(
                 continue
 
             print(f"{head} — {p['reason'][:70]}")
+            t_table = time.monotonic()
             try:
                 if p["action"] == "rotate":
                     r = update_rotate(sp, limiter, ckpt, dry_run=dry_run, budget=rotate_budget)
@@ -635,7 +697,13 @@ def run(
                     r = update_single(sp, limiter, ckpt, dry_run=dry_run)
                 else:
                     r = update_by_year(
-                        sp, limiter, ckpt, p["dates"], p["lookback_dates"], dry_run=dry_run
+                        sp,
+                        limiter,
+                        ckpt,
+                        p["dates"],
+                        p["lookback_dates"],
+                        dry_run=dry_run,
+                        deadline=deadline,
                     )
                 r["action"] = p["action"]
                 r["reason"] = p["reason"]
@@ -653,10 +721,11 @@ def run(
                 }
             results.append(r)
 
+            elapsed = time.monotonic() - t_table
             stat = "OK" if r["ok"] else "FAIL"
             print(
                 f"      请求 {r['requests']:>3} | 落盘 {r['rows']:>7,} 行"
-                f"（新增 {r['added']:,}） | {stat}"
+                f"（新增 {r['added']:,}） | {stat} | elapsed={elapsed:.1f}s"
             )
             if r.get("done_dates"):
                 print(
@@ -671,6 +740,8 @@ def run(
                 print(f"      [提示] {str(w)[:110]}")
             for e in r.get("errors", [])[:2]:
                 print(f"      [错误] {str(e)[:110]}")
+            if elapsed > 120:
+                print(f"      [WARN] 单表耗时 {elapsed:.1f}s > 120s（{sp.name}）")
 
             # 记录成功时间（single 全刷 / dates 有落盘或已最新）
             if r["ok"] and not dry_run:
@@ -687,15 +758,18 @@ def run(
         save_state(state)
 
     # ── 汇总 ──
-    ran = [r for r in results if r["action"] != "skip"]
+    # ran 排除 skip 与 deadline 哨兵（哨兵仅用于 rc=1，不代表一张真实的表）
+    ran = [r for r in results if r["action"] not in ("skip", "deadline")]
     ok_n = sum(1 for r in ran if r["ok"])
+    n_skip = sum(1 for r in results if r["action"] == "skip")
     print("\n" + "=" * 92)
     print("汇总")
     print("=" * 92)
-    print(
-        f"  执行 {len(ran)} 张：成功 {ok_n} | 失败 {len(ran) - ok_n} |"
-        f" 跳过 {len(results) - len(ran)}"
-    )
+    print(f"  执行 {len(ran)} 张：成功 {ok_n} | 失败 {len(ran) - ok_n} | 跳过 {n_skip}")
+    deadline_rows = [r for r in results if r["action"] == "deadline"]
+    if deadline_rows:
+        n_un = len(deadline_rows[0].get("unexecuted") or [])
+        print(f"  ⚠ 总预算耗尽：未执行 {n_un} 张（action=deadline）")
     print(
         f"  请求数 {sum(r['requests'] for r in results)} |"
         f" 落盘 {sum(r['rows'] for r in results):,} 行"
@@ -786,7 +860,18 @@ def main(argv=None):
         dest="rotate_budget",
         help="list 表轮转的单表批量上限（默认 ceil(n/rotate_days)，如港股 398 只/表）",
     )
+    p.add_argument(
+        "--deadline-min",
+        type=float,
+        default=90,
+        dest="deadline_min",
+        help="总预算（分钟），默认 90；耗尽即跳过剩余表并以 rc=1 结束；0=不限制",
+    )
     args = p.parse_args(argv)
+
+    from alt.net import init_network_timeouts
+
+    init_network_timeouts()
 
     if args.status:
         status_only(args.tier, args.only)
@@ -819,9 +904,20 @@ def main(argv=None):
         lookback=args.lookback,
         force=args.force,
         rotate_budget=args.rotate_budget,
+        deadline_min=args.deadline_min,
     )
+    deadline_rows = [r for r in results if r.get("action") == "deadline"]
+    if deadline_rows:
+        names = list(deadline_rows[0].get("unexecuted") or [])
+        print(
+            f"[alt.update] 总预算耗尽，未执行 {len(names)} 张: {', '.join(names)}",
+            file=sys.stderr,
+        )
+        return 1
     failed = [
-        r for r in results if r.get("action") != "skip" and (not r.get("ok") or r.get("errors"))
+        r
+        for r in results
+        if r.get("action") not in ("skip", "deadline") and (not r.get("ok") or r.get("errors"))
     ]
     if failed:
         names = ", ".join(str(r.get("table")) for r in failed)

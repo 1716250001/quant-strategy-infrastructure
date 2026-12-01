@@ -606,6 +606,10 @@ def main():
     parser.add_argument("--yes", action="store_true", help="跳过交互确认（无人值守必带）")
     args = parser.parse_args()
 
+    from alt.net import init_network_timeouts
+
+    init_network_timeouts()  # requests + socket/urllib 双覆盖（REQ-20261201-02）
+
     if args.table == "hk_val_pct":
         if args.budget or args.until:
             print(

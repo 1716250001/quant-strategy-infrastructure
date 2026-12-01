@@ -973,6 +973,10 @@ def main(argv=None):
     p.add_argument("--list", action="store_true", help="列出规格概览")
     args = p.parse_args(argv)
 
+    from alt.net import init_network_timeouts
+
+    init_network_timeouts()  # requests + socket/urllib 双覆盖（REQ-20261201-02）
+
     sp_mod = _specs()
 
     if args.list:

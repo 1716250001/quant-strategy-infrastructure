@@ -25,7 +25,6 @@ alt/us_backfill.py — 美股建库（mode="list" 专用入口）
 
 import argparse
 import os
-import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -38,47 +37,16 @@ from alt import io as alt_io
 from alt import spec as spec_mod
 from alt.backfill import AltCheckpoint
 from alt.config import alt_table_dir, assert_writable
+from alt.net import init_network_timeouts
 from common.paths import ensure_dir
 
 UNIVERSE = "us_universe"
 DAILY = "us_daily_qfq"
 BATCH = 3000  # 每批落盘阈值（只数）
 
-# ⚠ 全局 socket 超时（2026-09-21 实测必需）: akshare 的 requests 调用**没有超时设置**，
-#   新浪源对部分标的的请求会**永久挂起**（实测 5 个 TCP 会话挂了 15 分钟、
-#   30 个线程全部 Wait、进度停滞）→ 工作线程被耗尽。
-#   requests 会继承 socket 默认超时，故全局设置即可。
-SOCKET_TIMEOUT = 25
-socket.setdefaulttimeout(SOCKET_TIMEOUT)
-
-
-def _patch_requests_timeout(timeout=25):
-    """强制给所有 requests 调用加超时（monkey patch）。
-
-    ⚠ 为什么必须（2026-09-21 实测）:
-      akshare 内部的 requests 调用**不设 timeout**，新浪源对部分标的的请求会
-      **永久挂起** —— 实测 TCP 连接挂 4.7~15 分钟、工作线程被全部耗尽、进度停滞。
-      而 `socket.setdefaulttimeout()` **无效**（被 urllib3 连接池覆盖，实测挂 4.7 分钟）。
-      故直接 patch `Session.request` 与 `requests.api.request`（setdefault，
-      不覆盖调用方已显式指定的 timeout）。
-    """
-    import requests
-
-    _sess_req = requests.sessions.Session.request
-
-    def sess_req(self, *a, **kw):
-        kw.setdefault("timeout", timeout)
-        return _sess_req(self, *a, **kw)
-
-    requests.sessions.Session.request = sess_req
-
-    _api_req = requests.api.request
-
-    def api_req(*a, **kw):
-        kw.setdefault("timeout", timeout)
-        return _api_req(*a, **kw)
-
-    requests.api.request = api_req
+# ⚠ 网络超时（2026-09-21 实测必需；REQ-20261201-02 下沉至 alt/net.py）：
+#   akshare 经 requests 与 pandas/urllib 两条通道取数，均可能永久挂起；
+#   超时由 CLI main() 调 init_network_timeouts() 统一启用（requests + socket 双覆盖）。
 
 
 def _log(msg):
@@ -228,7 +196,6 @@ def fetch_one(symbol, retries=2, delay=0.0):
 
 def build_daily(symbols, workers=4, rebuild=False, verbose=True, limit=None, delay=0.0):
     """逐只拉取并分批落盘。返回统计 dict。"""
-    _patch_requests_timeout(SOCKET_TIMEOUT)  # ★ 必须先启用超时保护
     sp = spec_mod.get(DAILY)
     ckpt = AltCheckpoint()
 
@@ -460,6 +427,8 @@ def main(argv=None):
     )
     ap.add_argument("--yes", action="store_true", help="跳过确认")
     args = ap.parse_args(argv)
+
+    init_network_timeouts()  # requests + socket/urllib 双覆盖（REQ-20261201-02）
 
     if args.status:
         _log("=" * 70)

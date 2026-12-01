@@ -710,6 +710,10 @@ def main(argv=None):
     p.add_argument("--list-todo", action="store_true", help="只列待校验表（零请求）")
     args = p.parse_args(argv)
 
+    from alt.net import init_network_timeouts
+
+    init_network_timeouts()  # requests + socket/urllib 双覆盖（REQ-20261201-02）
+
     if args.list_todo:
         ck_path = os.path.join(os.path.dirname(ALT_META_DIR), ".alt_checkpoint.json")
         done = set()

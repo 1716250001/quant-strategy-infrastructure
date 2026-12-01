@@ -191,6 +191,15 @@ ALT_BACKOFF_STEPS = [30, 60, 120, 300]  # 逐级静默
 ALT_MAX_RETRY = 3  # 每请求最大重试
 ALT_SILENCE_ON_BLOCK = 180  # 判定为"被拦"后的默认静默秒数
 
+# ── 网络超时（REQ-20261201-02，2026-12-01 qvix 卡死事故）─────────────
+# 25s 与 us_backfill 原 SOCKET_TIMEOUT 一致：akshare 经 pandas/urllib 直读
+# optbbs CSV，requests 之外还需 socket 默认超时兜底；60s 为 daemon 看门狗
+# 兜底（正常应由 25s 网络层先触发）。
+ALT_HTTP_TIMEOUT = 25
+ALT_WATCHDOG_TIMEOUT = 60
+# 超时类最多 2 次尝试（1 次重试）；非超时错误仍走 ALT_MAX_RETRY
+ALT_TIMEOUT_ATTEMPTS = 2
+
 # 单次运行的最大请求数（防止一把打爆，0=不限）
 ALT_MAX_REQUESTS_PER_RUN = 0
 
