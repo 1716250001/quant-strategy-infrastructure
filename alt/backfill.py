@@ -31,6 +31,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from alt import sources as _sources
 from alt.config import (
     ALT_CHECKPOINT_FILE,
     ALT_DATA_DIR,
@@ -350,7 +351,12 @@ def run_spec(
         )
         return res
 
-    fn = getattr(ak, sp.func, None)
+    # —— 表级取数覆盖（REQ-20261204-01；R3）——
+    #   仅 alt/sources.py 登记的表命中；未登记一律回落 akshare（其余表零变化）。
+    #   覆盖函数仍走下方同一条 limiter/normalize/save 路径，不绕开限流与异常分类。
+    fn = _sources.get_fetcher(sp.func)
+    if fn is None:
+        fn = getattr(ak, sp.func, None)
     if fn is None:
         res["errors"].append(f"akshare 无此函数: {sp.func}")
         return res
@@ -513,6 +519,8 @@ def run_spec(
 
     raw, ok, err = limiter.call(lambda: fn(**kw), url)
     res["requests"] += 1
+    # 覆盖层的一次性告警（R1：单次运行内首次命中一次）——成功/失败都上抛，不得吞掉
+    res["warnings"].extend(_sources.drain_warnings())
     if not ok:
         if is_window_error(err):
             # 已超出源端保留窗口 → 该日期**永久不可补**，重试无意义。

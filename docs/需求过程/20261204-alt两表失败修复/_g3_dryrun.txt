@@ -1,0 +1,369 @@
+﻿  [日期] 20:30:28 盘后 → 目标交易日 20261204
+============================================================================================
+alt 库每日增量更新【DRY-RUN 预演】
+  库根     : D:\全量数据\alt_data
+  目标交易日: 20261204（按日型表使用）
+  复核窗口 : 最近 3 个交易日
+  表数     : 102（待执行 75）
+  时间     : 2026-12-04 20:30:28
+============================================================================================
+[20:30:28] [1/102] ebs_lg                     skip    — 距今 0.0 天 < 刷新间隔 1 天
+[20:30:28] [2/102] buffett_lg                 single  — 全量刷新（距今 1.1 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_buffett_index_lg()
+[20:30:28] [3/102] congestion_lg              single  — 全量刷新（距今 1.1 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_congestion_lg()
+[20:30:28] [4/102] all_pb_lg                  single  — 全量刷新（距今 1.1 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_all_pb()
+[20:30:28] [5/102] ttm_lyr_lg                 single  — 全量刷新（距今 1.1 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_ttm_lyr()
+[20:30:28] [6/102] gxl_lg                     single  — 全量刷新（距今 1.1 天）
+      请求   4 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_gxl_lg({}, symbol='上证A股')
+      [提示] [dry-run] 将调用 stock_a_gxl_lg({}, symbol='深证A股')
+[20:30:28] [7/102] below_net_asset            single  — 全量刷新（距今 1.1 天）
+      请求   4 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_below_net_asset_statistics({}, symbol='全部A股')
+      [提示] [dry-run] 将调用 stock_a_below_net_asset_statistics({}, symbol='沪深300')
+[20:30:28] [8/102] market_pe_lg               single  — 全量刷新（距今 1.1 天）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_market_pe_lg({}, symbol='上证')
+      [提示] [dry-run] 将调用 stock_market_pe_lg({}, symbol='深证')
+[20:30:28] [9/102] market_pe_kcb              single  — 全量刷新（距今 1.1 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_market_pe_lg({'symbol': '科创版'})
+[20:30:28] [10/102] market_pb_lg               single  — 全量刷新（距今 1.1 天）
+      请求   4 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_market_pb_lg({}, symbol='上证')
+      [提示] [dry-run] 将调用 stock_market_pb_lg({}, symbol='深证')
+[20:30:28] [11/102] high_low_stat              single  — 全量刷新（距今 1.1 天）
+      请求   4 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 stock_a_high_low_statistics({}, symbol='all')
+      [提示] [dry-run] 将调用 stock_a_high_low_statistics({}, symbol='sz50')
+[20:30:28] [12/102] qvix_50etf                 skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [13/102] qvix_300etf                skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [14/102] qvix_500etf                skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [15/102] qvix_100etf                skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [16/102] qvix_50index               skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [17/102] qvix_300index              skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [18/102] qvix_1000index             skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [19/102] qvix_cyb                   skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [20/102] qvix_kcb                   skip    — 距今 0.1 天 < 刷新间隔 1 天
+[20:30:28] [21/102] qvix_50etf_min             dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_50etf_min_qvix()
+[20:30:28] [22/102] qvix_300etf_min            dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_300etf_min_qvix()
+[20:30:28] [23/102] qvix_500etf_min            dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_500etf_min_qvix()
+[20:30:28] [24/102] qvix_100etf_min            dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_100etf_min_qvix()
+[20:30:28] [25/102] qvix_50index_min           dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_50index_min_qvix()
+[20:30:28] [26/102] qvix_300index_min          dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_300index_min_qvix()
+[20:30:28] [27/102] qvix_1000index_min         dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_1000index_min_qvix()
+[20:30:28] [28/102] qvix_cyb_min               dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_cyb_min_qvix()
+[20:30:28] [29/102] qvix_kcb_min               dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 index_option_kcb_min_qvix()
+[20:30:28] [30/102] macro_usa_cpi              single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_cpi_monthly()
+[20:30:28] [31/102] macro_usa_core_cpi         single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_core_cpi_monthly()
+[20:30:28] [32/102] macro_usa_gdp              single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_gdp_monthly()
+[20:30:28] [33/102] macro_usa_unemp            single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_unemployment_rate()
+[20:30:28] [34/102] macro_usa_non_farm         single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_non_farm()
+[20:30:28] [35/102] macro_usa_ppi              single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_ppi()
+[20:30:28] [36/102] macro_usa_adp              single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_adp_employment()
+[20:30:28] [37/102] macro_bank_usa             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_usa_interest_rate()
+[20:30:28] [38/102] macro_bank_euro            single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_euro_interest_rate()
+[20:30:28] [39/102] macro_bank_uk              single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_english_interest_rate()
+[20:30:28] [40/102] macro_bank_japan           single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_japan_interest_rate()
+[20:30:28] [41/102] macro_bank_australia       single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_australia_interest_rate()
+[20:30:28] [42/102] macro_bank_swiss           single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_bank_switzerland_interest_rate()
+[20:30:28] [43/102] macro_euro_cpi             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_euro_cpi_yoy()
+[20:30:28] [44/102] macro_usa_cpi_yoy_em       single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_usa_cpi_yoy()
+[20:30:28] [45/102] macro_uk_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_uk_cpi_yearly()
+[20:30:28] [46/102] macro_jp_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_japan_cpi_yearly()
+[20:30:28] [47/102] macro_de_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_germany_cpi_yearly()
+[20:30:28] [48/102] macro_ca_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_canada_cpi_yearly()
+[20:30:28] [49/102] macro_au_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_australia_cpi_yearly()
+[20:30:28] [50/102] macro_uk_gdp               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_uk_gdp_yearly()
+[20:30:28] [51/102] macro_de_gdp               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_germany_gdp()
+[20:30:28] [52/102] macro_ca_gdp               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_canada_gdp_monthly()
+[20:30:28] [53/102] macro_uk_unemp             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_uk_unemployment_rate()
+[20:30:28] [54/102] macro_jp_unemp             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_japan_unemployment_rate()
+[20:30:28] [55/102] macro_ca_unemp             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_canada_unemployment_rate()
+[20:30:28] [56/102] macro_au_unemp             single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_australia_unemployment_rate()
+[20:30:28] [57/102] macro_cn_cpi               single  — 全量刷新（距今 10.5 天）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 macro_china_cpi()
+[20:30:28] [58/102] macro_bank_brazil          skip    — 尚未建库（请先跑 alt.backfill）
+[20:30:28] [59/102] macro_bank_india           skip    — 尚未建库（请先跑 alt.backfill）
+[20:30:28] [60/102] currency_boc_sina          single  — 全量刷新（距今 10.5 天）
+      请求  17 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [61/102] hibor                      single  — 全量刷新（距今 10.5 天）
+      请求   8 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      [提示] [dry-run] 将调用 rate_interbank({'market': '香港银行同业拆借市场', 'symbol': 'Hibor港币'}, indicator='隔夜')
+      [提示] [dry-run] 将调用 rate_interbank({'market': '香港银行同业拆借市场', 'symbol': 'Hibor港币'}, indicator='1周')
+[20:30:28] [62/102] market_activity            dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 stock_market_activity_legu()
+[20:30:28] [63/102] zt_pool                    dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 20 天（早于 20261109 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_em({'date': '<date>'})
+[20:30:28] [64/102] zt_pool_previous           dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 20 天（早于 20261109 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_previous_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_previous_em({'date': '<date>'})
+[20:30:28] [65/102] zt_pool_strong             dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 20 天（早于 20261109 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_strong_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_strong_em({'date': '<date>'})
+[20:30:28] [66/102] zt_pool_sub_new            dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 20 天（早于 20261109 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_sub_new_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_sub_new_em({'date': '<date>'})
+[20:30:28] [67/102] zt_pool_zbgc               dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 30 天（早于 20261026 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_zbgc_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_zbgc_em({'date': '<date>'})
+[20:30:28] [68/102] zt_pool_dtgc               dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 30 天（早于 20261026 的不再尝试）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 stock_zt_pool_dtgc_em({'date': '<date>'})
+      [提示] [dry-run] 将调用 stock_zt_pool_dtgc_em({'date': '<date>'})
+[20:30:28] [69/102] esg_hz_rating              skip    — 距今 43.8 天 < 刷新间隔 90 天
+[20:30:28] [70/102] us_universe                skip    — mode="list" 且 rotate_days=0 → 不走日更；请用该表专用入口（见 spec.note）
+[20:30:28] [71/102] us_daily_universe          skip    — mode="list" 且 rotate_days=0 → 不走日更；请用该表专用入口（见 spec.note）
+[20:30:28] [72/102] us_daily_qfq               skip    — us_daily_qfq 已废弃（§159），见 spec.note
+[20:30:28] [73/102] us_daily_raw               rotate  — 轮转更新（2 天/轮，最久未拉优先）
+[配置] us_daily_raw | func=stock_us_daily params={'adjust': ''} | 档位=https://finance.sina.com.cn
+[清单] us_daily_raw ← alt:us_large_cap.symbol（变换 原样）→ 500 只
+[批次] K=250 只（=ceil(500/2)） => 请求 ≈ 500 条（价格+因子两表合计）｜队首水位=2026-12-03
+[轮转] 进度：新鲜 500 / 陈旧或未拉 0（共 500）｜最旧水位 2026-12-03｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 250 只 => 本表请求 ≈ 250 条（单表口径；sina 20/分 => 约 12 分钟）｜价格+因子两表合计 500 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['AMZN', 'WMT', 'UNH', 'AAPL', 'MCK']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [74/102] us_qfq_factor              rotate  — 轮转更新（2 天/轮，最久未拉优先）
+[配置] us_qfq_factor | func=stock_us_daily params={'adjust': 'qfq-factor'} | 档位=https://finance.sina.com.cn
+[清单] us_qfq_factor ← alt:us_large_cap.symbol（变换 原样）→ 500 只
+[批次] K=250 只（=ceil(500/2)） => 请求 ≈ 500 条（价格+因子两表合计）｜队首水位=2026-12-03
+[轮转] 进度：新鲜 500 / 陈旧或未拉 0（共 500）｜最旧水位 2026-12-03｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 250 只 => 本表请求 ≈ 250 条（单表口径；sina 20/分 => 约 12 分钟）｜价格+因子两表合计 500 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['AMZN', 'WMT', 'UNH', 'AAPL', 'MCK']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [75/102] us_fina_ind                rotate  — 轮转更新（90 天/轮，最久未拉优先）
+[配置] us_fina_ind | func=stock_financial_us_analysis_indicator_em params={'indicator': '年报'} | 档位=https://datacenter-web.eastmoney.com
+[清单] us_fina_ind ← alt:us_universe.symbol（变换 原样）→ 18,163 只
+[批次] K=202 只（=ceil(18,163/90)） => 请求 ≈ 404 条（价格+因子两表合计）｜队首水位=2026-10-27
+[轮转] 进度：新鲜 18,163 / 陈旧或未拉 0（共 18,163）｜最旧水位 2026-10-27｜最新 2026-11-15
+[计划] 轮转更新（最旧优先）：本轮 202 只 => 本表请求 ≈ 202 条（单表口径；sina 20/分 => 约 10 分钟）｜价格+因子两表合计 404 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['D', 'LHX', 'XYZ', 'SOXX', 'TEVA']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.1s
+[20:30:28] [76/102] us_report_balance          rotate  — 轮转更新（30 天/轮，最久未拉优先）
+[配置] us_report_balance | func=stock_financial_us_report_em params={'symbol': '资产负债表', 'indicator': '年报'} | 档位=https://datacenter-web.eastmoney.com
+[清单] us_report_balance ← alt:us_large_cap.symbol（变换 原样）→ 500 只
+[批次] K=17 只（=ceil(500/30)） => 请求 ≈ 34 条（价格+因子两表合计）｜队首水位=（从未拉）
+[轮转] 进度：新鲜 34 / 陈旧或未拉 466（共 500）｜最旧水位 2026-10-27｜最新 2026-11-15
+[计划] 轮转更新（最旧优先）：本轮 17 只 => 本表请求 ≈ 17 条（单表口径；sina 20/分 => 约 1 分钟）｜价格+因子两表合计 34 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['ADM', 'HCA', 'LMT', 'ACN', 'BG']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [77/102] us_report_income           rotate  — 轮转更新（30 天/轮，最久未拉优先）
+[配置] us_report_income | func=stock_financial_us_report_em params={'symbol': '综合损益表', 'indicator': '年报'} | 档位=https://datacenter-web.eastmoney.com
+[清单] us_report_income ← alt:us_large_cap.symbol（变换 原样）→ 500 只
+[批次] K=17 只（=ceil(500/30)） => 请求 ≈ 34 条（价格+因子两表合计）｜队首水位=（从未拉）
+[轮转] 进度：新鲜 34 / 陈旧或未拉 466（共 500）｜最旧水位 2026-10-27｜最新 2026-11-15
+[计划] 轮转更新（最旧优先）：本轮 17 只 => 本表请求 ≈ 17 条（单表口径；sina 20/分 => 约 1 分钟）｜价格+因子两表合计 34 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['ADM', 'HCA', 'LMT', 'ACN', 'BG']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [78/102] us_report_cashflow         rotate  — 轮转更新（30 天/轮，最久未拉优先）
+[配置] us_report_cashflow | func=stock_financial_us_report_em params={'symbol': '现金流量表', 'indicator': '年报'} | 档位=https://datacenter-web.eastmoney.com
+[清单] us_report_cashflow ← alt:us_large_cap.symbol（变换 原样）→ 500 只
+[批次] K=17 只（=ceil(500/30)） => 请求 ≈ 34 条（价格+因子两表合计）｜队首水位=（从未拉）
+[轮转] 进度：新鲜 34 / 陈旧或未拉 466（共 500）｜最旧水位 2026-10-27｜最新 2026-11-15
+[计划] 轮转更新（最旧优先）：本轮 17 只 => 本表请求 ≈ 17 条（单表口径；sina 20/分 => 约 1 分钟）｜价格+因子两表合计 34 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['ADM', 'HCA', 'LMT', 'ACN', 'BG']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:28] [79/102] hk_daily                   rotate  — 轮转更新（7 天/轮，最久未拉优先）
+[配置] hk_daily | func=stock_hk_daily params={'adjust': ''} | 档位=https://finance.sina.com.cn
+[清单] hk_daily ← master:hk_basic.ts_code（变换 strip_hk_suffix）→ 2,785 只
+[批次] K=398 只（=ceil(2,785/7)） => 请求 ≈ 796 条（价格+因子两表合计）｜队首水位=2026-11-26
+[轮转] 进度：新鲜 2,388 / 陈旧或未拉 397（共 2,785）｜最旧水位 2026-11-26｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 398 只 => 本表请求 ≈ 398 条（单表口径；sina 20/分 => 约 20 分钟）｜价格+因子两表合计 796 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['08069', '08070', '08071', '08072', '08073']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:29] [80/102] hk_qfq_factor              rotate  — 轮转更新（7 天/轮，最久未拉优先）
+[配置] hk_qfq_factor | func=stock_hk_daily params={'adjust': 'qfq-factor'} | 档位=https://finance.sina.com.cn
+[清单] hk_qfq_factor ← master:hk_basic.ts_code（变换 strip_hk_suffix）→ 2,785 只
+[批次] K=398 只（=ceil(2,785/7)） => 请求 ≈ 796 条（价格+因子两表合计）｜队首水位=2026-11-26
+[轮转] 进度：新鲜 2,387 / 陈旧或未拉 398（共 2,785）｜最旧水位 2026-11-26｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 398 只 => 本表请求 ≈ 398 条（单表口径；sina 20/分 => 约 20 分钟）｜价格+因子两表合计 796 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['00002', '06877', '06878', '06880', '06881']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:29] [81/102] hk_fina_snap               rotate  — 轮转更新（30 天/轮，最久未拉优先）
+[配置] hk_fina_snap | func=stock_hk_financial_indicator_em params={} | 档位=https://datacenter-web.eastmoney.com
+[清单] hk_fina_snap ← master:hk_basic.ts_code（变换 strip_hk_suffix）→ 2,785 只
+[批次] K=93 只（=ceil(2,785/30)） => 请求 ≈ 186 条（价格+因子两表合计）｜队首水位=2026-10-26
+[轮转] 进度：新鲜 1,674 / 陈旧或未拉 1,111（共 2,785）｜最旧水位 2026-10-26｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 93 只 => 本表请求 ≈ 93 条（单表口径；sina 20/分 => 约 5 分钟）｜价格+因子两表合计 186 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['02727', '02728', '02729', '02738', '02768']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+[20:30:29] [82/102] hk_val_pct                 skip    — mode="list" 且 rotate_days=0 → 不走日更；请用该表专用入口（见 spec.note）
+[20:30:29] [83/102] qdii_spot_asia             dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 qdii_a_index_jsl()
+[20:30:29] [84/102] qdii_spot_euro             dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 qdii_e_index_jsl()
+[20:30:29] [85/102] etf_scale_sse              dates   — 缺口 1 天 + 复核 3 天（库内最新 20261203）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 fund_etf_scale_sse({'date': '<date-lag1>'})
+      [提示] [dry-run] 将调用 fund_etf_scale_sse({'date': '<date-lag1>'})
+[20:30:29] [86/102] etf_scale_szse             dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 fund_etf_scale_szse()
+[20:30:29] [87/102] cftc_goods_nc              skip    — 距今 3.1 天 < 刷新间隔 7 天
+[20:30:29] [88/102] cftc_goods_merchant        skip    — 距今 3.1 天 < 刷新间隔 7 天
+[20:30:29] [89/102] cftc_fx_nc                 skip    — 距今 3.1 天 < 刷新间隔 7 天
+[20:30:29] [90/102] cftc_fx_merchant           skip    — 距今 3.1 天 < 刷新间隔 7 天
+[20:30:29] [91/102] bond_yield_cn              dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）｜窗口限制 240 天（早于 20251209 的不再尝试）
+      请求  33 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+[20:30:29] [92/102] bond_yield_us              dates   — 缺口 0 天 + 复核 3 天（库内最新 20261204）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 bond_zh_us_rate({'start_date': '20100101'})
+      [提示] [dry-run] 将调用 bond_zh_us_rate({'start_date': '20100101'})
+[20:30:29] [93/102] stock_gdhs                 skip    — 距今 32.1 天 < 刷新间隔 90 天
+[20:30:29] [94/102] fund_aum_em                skip    — 距今 1.1 天 < 刷新间隔 30 天
+[20:30:29] [95/102] fund_stock_position_lg     skip    — 距今 1.1 天 < 刷新间隔 7 天
+[20:30:29] [96/102] fund_linghuo_position_lg   skip    — 距今 1.1 天 < 刷新间隔 7 天
+[20:30:29] [97/102] option_sse_stats           dates   — 缺口 1 天 + 复核 3 天（库内最新 20261203）
+      请求   3 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 option_daily_stats_sse({'date': '<date>'})
+      [提示] [dry-run] 将调用 option_daily_stats_sse({'date': '<date>'})
+[20:30:29] [98/102] cb_redeem                  dates   — 纯快照表：仅采集当日 20261204（无日期维度，禁止复核窗口以免覆盖历史）
+      请求   1 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      新增日期: 20261204~20261204（1 天）
+      [提示] [dry-run] 将调用 bond_cb_redeem_jsl()
+[20:30:29] [99/102] bond_index_composite       skip    — 距今 1.1 天 < 刷新间隔 7 天
+[20:30:29] [100/102] bond_index_new_composite   skip    — 距今 1.1 天 < 刷新间隔 7 天
+[20:30:29] [101/102] bond_index_treasury        dates   — 缺口 1 天 + 复核 3 天（库内最新 20261203）
+      请求   6 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+      复核刷新: ['20261202', '20261203', '20261204']
+      [提示] [dry-run] 将调用 bond_treasury_index_cbond({'indicator': '财富'}, period='5Y')
+      [提示] [dry-run] 将调用 bond_treasury_index_cbond({'indicator': '财富'}, period='10Y')
+[20:30:29] [102/102] commodity_foreign          rotate  — 轮转更新（1 天/轮，最久未拉优先）
+[配置] commodity_foreign | func=futures_foreign_commodity_realtime params={} | 档位=https://datacenter-web.eastmoney.com
+[清单] commodity_foreign ← alt:commodity_foreign_universe.symbol（变换 原样）→ 6 只
+[批次] K=6 只（=ceil(6/1)） => 请求 ≈ 12 条（价格+因子两表合计）｜队首水位=2026-12-04
+[轮转] 进度：新鲜 6 / 陈旧或未拉 0（共 6）｜最旧水位 2026-12-04｜最新 2026-12-04
+[计划] 轮转更新（最旧优先）：本轮 6 只 => 本表请求 ≈ 6 条（单表口径；sina 20/分 => 约 0 分钟）｜价格+因子两表合计 12 条
+
+[DRY-RUN] 未发请求、未写库。样例队首: ['GC', 'CL', 'HG', 'S', 'SI']
+      请求   0 | 落盘       0 行（新增 0） | OK | elapsed=0.0s
+
+============================================================================================
+汇总
+============================================================================================
+  执行 75 张：成功 75 | 失败 0 | 跳过 27
+  请求数 157 | 落盘 0 行（新增 0） | 耗时 0.5s
+  请求 0 | 成功 0 | 失败 0 | 被拦 0 | 重试 0 | 超时 0 | 静默 0s | 档位[]
+
+  ※ DRY-RUN：未发起任何网络请求，未写入任何文件。

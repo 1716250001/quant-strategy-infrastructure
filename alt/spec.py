@@ -447,6 +447,12 @@ P1_QVIX = (
         for n, f, note in _QVIX_DAILY
     ]
     # 分时：**快照型**，time 为时刻，需按日累积
+    # ⚠ REQ-20261204-01（2026-12-04 探针）：`qvix_100etf_min` 的源端
+    #   vix100.csv 已确认冻结（Last-Modified 停在 2026-11-19 07:01 UTC），
+    #   且含 `#NUM!` 非数值单元格（pandas 3.0.3 推断 str dtype → akshare
+    #   原地赋值 TypeError）。取数改由 alt/sources.py 本地适配，冻结即抛
+    #   SOURCE_FROZEN、禁止写入当日快照；此处登记 known_stale，使新鲜度
+    #   自检报「已登记停更」而非泛泛「陈旧」。其余 8 张分时表不受影响。
     + [
         TableSpec(
             n,
@@ -461,6 +467,13 @@ P1_QVIX = (
             subset=["trade_date", "time"],
             mode="once",
             note=note + "（分时快照，须日更累积）",
+            known_stale=(
+                "源端 vix100.csv 自 2026-11-19 起冻结（Last-Modified "
+                "2026-11-19 07:01 UTC，2026-12-04 探针确认）；分时快照不可回补，"
+                "20261118–20261204 为永久缺口"
+                if n == "qvix_100etf_min"
+                else ""
+            ),
         )
         for n, f, note in _QVIX_MIN
     ]
@@ -545,6 +558,24 @@ KNOWN_ISSUES = [
         "detail": "接口可调用、结构正常，但最新数据停在 2025-08~10（陈旧约 1 年）",
         "impact": "历史研究可用；当期分析须改用东财系替代源（已补 macro_usa_cpi_yoy_em）",
         "detect": "alt/verify_spec.py 的「数据新鲜度」检测会报警（阈值 45 天）",
+    },
+    {
+        "name": "ebs_lg（股债利差均线列）",
+        "kind": "源端字段删除",
+        "detail": "legulegu equity-bond-spread 返回 JSON 已无 peSpreadAverage"
+        "（2026-12-04 探针键集：close/code/date/dvSpread/dvTtmSpread/peSpread）；"
+        "alt/sources.py 本地适配保留历史列、新行置 NaN",
+        "impact": "股债利差均线自 2026-12-01 起不再更新（历史至 2026-11-30 仍可用）；"
+        "沪深300指数/股债利差正常日更",
+        "detect": "alt.update 单次运行首次命中时输出 [提示] 告警",
+    },
+    {
+        "name": "qvix_100etf_min（深证100ETF波指-分时）",
+        "kind": "源端停更（文件冻结）",
+        "detail": "vix100.csv 的 Last-Modified 停在 2026-11-19 07:01 UTC"
+        "（2026-12-04 探针），且正文含 #NUM! 非数值单元格；分时快照不可回补",
+        "impact": "20261118–20261204 为永久缺口；库内止于 20261117，不可用于当期",
+        "detect": "alt/sources.py 抛 SOURCE_FROZEN；spec.known_stale 使新鲜度报「已登记停更」",
     },
 ]
 

@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""
+alt/sources.py — 表级取数覆盖（REQ-20261204-01）
+================================================
+背景（详见 docs/需求过程/20261204-alt两表失败修复/02-审查意见.md）：
+  akshare 1.18.95 有两个接口在**源端结构变更**后必失败，且异常发生在
+  `limiter.call(fn)` 内部，本项目既有归一化/缺列回退都拿不到数据：
+
+    · stock_ebs_lg（ebs_lg）：legulegu JSON 已删 `peSpreadAverage`，
+      akshare 内部硬选 4 列 → 裸 `KeyError`；
+    · index_option_100etf_min_qvix（qvix_100etf_min）：vix100.csv 含
+      `#NUM!` 非数值单元格 → pandas 3.0.3 把列推断为 str dtype，
+      akshare 再 `df.loc[:, "qvix"] = to_numeric(...)` 原地赋值 →
+      `TypeError: Invalid value ...`；且该文件自 2026-11-19 起已冻结。
+
+本模块只做**最小取数适配**（不升级 akshare/pandas、不改 site-packages）：
+  1. 按 akshare 函数名分派（`get_fetcher`）；未登记的函数一律返回 None，
+     由 `alt/backfill.py` 回落 `getattr(ak, ...)`，其余 72 张表零变化；
+  2. 覆盖函数返回**与 akshare 同形**的 DataFrame，仍经 `limiter.call`
+     执行（限流/异常分类不变），归一化与落盘复用既有路径；
+  3. 源端冻结/不完整时抛可读异常（类名即错误前缀，见下）。
+
+⚠ 异常类名直接采用 `SOURCE_FROZEN` / `SOURCE_INCOMPLETE`：
+  `AltRateLimiter.call` 把异常压成 `f"{type(e).__name__}: {str(e)[:160]}"`，
+  故类名即最终错误文案的前缀，与 `03-路线图.md` 的验收判据逐字对齐。
+  二者均非 `_BLOCK_SIGNS`/`_TRANSIENT_SIGNS`，属"立即失败"，不会重试。
+"""
+
+import io as _io
+import os
+from datetime import UTC, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+
+import pandas as pd
+import requests
+
+from alt.config import ALT_HTTP_TIMEOUT, alt_table_dir
+
+
+class SOURCE_FROZEN(RuntimeError):  # noqa: N801, N818 —— 类名即错误前缀（见文件头）
+    """源端文件已确认冻结（如 vix100.csv）：非瞬态、立即失败、禁止写入当日快照。"""
+
+
+class SOURCE_INCOMPLETE(RuntimeError):  # noqa: N801, N818 —— 类名即错误前缀
+    """源端状态无法判定为"已更新"（歧义，如缺 Last-Modified / 日内不完整）：
+    保守处理——不写库、只上报，不得猜测。"""
+
+
+# ============================================================
+# 一、覆盖分派
+# ============================================================
+def get_fetcher(func_name):
+    """按 akshare 函数名返回本地覆盖取数函数；未登记返回 None（回落 akshare）。"""
+    return _OVERRIDES.get(str(func_name))
+
+
+# ============================================================
+# 二、一次性告警（R1：单次运行内首次命中告警一次）
+# ------------------------------------------------------------
+# 不引入持久化告警状态（03 补正 3）；跨运行留痕由 spec.KNOWN_ISSUES +
+# 04-编码记录.md 承担。drain 后 _pending 清空，_seen 保留到进程结束，
+# 故同一进程内重复命中不会重复刷屏。
+# ============================================================
+_pending_warnings = []
+_seen_warnings = set()
+
+
+def _warn_once(msg):
+    if msg in _seen_warnings:
+        return
+    _seen_warnings.add(msg)
+    _pending_warnings.append(msg)
+
+
+def drain_warnings():
+    """取出并清空待上报的一次性告警（由 alt/backfill.run_spec 收集）。"""
+    out = list(_pending_warnings)
+    _pending_warnings.clear()
+    return out
+
+
+# ============================================================
+# 三、ebs_lg（legulegu 股债利差）
+# ============================================================
+EBS_LG_URL = "https://legulegu.com/api/stockdata/equity-bond-spread"
+EBS_LG_PAGE = "https://legulegu.com/stockdata/equity-bond-spread"
+
+# akshare 原实现硬选的 4 列（本地适配必须同形）
+_EBS_LG_AVG_EXACT = "peSpreadAverage"
+_EBS_LG_REQUIRED = {"date": "日期", "close": "沪深300指数", "peSpread": "股债利差"}
+
+
+def _find_avg_column(columns):
+    """定位"股债利差均线"来源列，返回 (键名, 是否为近似改名)。
+
+    R1 纪律：优先精确键 `peSpreadAverage`；若源端把它**改名**，只接受
+    键名语义明确的近似形态（含 average/avg/mean 或 ma 后缀）；
+    **禁止按位置回退**（JSON 键无语义顺序，缺中间列按位置映射必然错配）。
+    """
+    if _EBS_LG_AVG_EXACT in columns:
+        return _EBS_LG_AVG_EXACT, False
+    for c in columns:
+        low = str(c).lower()
+        if not low.startswith("pespread") or low == "pespread":
+            continue
+        if any(t in low for t in ("average", "avg", "mean")):
+            return c, True
+        if low.endswith("ma") or low.endswith("_ma"):
+            return c, True
+    return None, False
+
+
+def _load_existing_avg():
+    """读现有 ebs_lg 表的历史「股债利差均线」（date→值），供删除分支保留历史。
+
+    ⚠ 为什么必须回填（2026-12-04 首跑实证）：
+      `ebs_lg` 的 subset 是 `"*"`（全列判重），若整批表的均线列全是 NaN，
+      历史行会因"值与库里不同"被当成新行插入 → **同一日期出现两行**
+      （一行旧值、一行 NaN）。故删除分支必须把历史值带回本批数据，
+      使历史行逐列相等（幂等），只有真正的新日期落 NaN。
+      读失败时**报错停写**（宁可失败，不可静默丢历史）。
+    """
+    path = os.path.join(alt_table_dir("ebs_lg"), "ebs_lg.parquet")
+    if not os.path.exists(path):
+        return {}
+    old = pd.read_parquet(path, columns=["date", "股债利差均线"])
+    old = old.dropna(subset=["股债利差均线"])
+    return dict(zip(old["date"].astype(str), old["股债利差均线"], strict=True))
+
+
+def parse_legulegu_ebs(payload, history_avg=None) -> pd.DataFrame:
+    """把 legulegu equity-bond-spread 的 JSON 解析为与 akshare 同形 DataFrame。
+
+    列：`日期` / `沪深300指数` / `股债利差` / `股债利差均线`（4 列，顺序同 akshare）。
+    缺 `peSpreadAverage`（删除分支）：保留该列；历史日期回填既有值（history_avg，
+    None = 从 alt 库读取）、新行置 NaN + 一次性告警；
+    缺 `close`/`peSpread` 等必需键：抛可读 ValueError（不得裸 KeyError）。
+    """
+    rows = (payload or {}).get("data") or []
+    if not rows:
+        raise ValueError("legulegu equity-bond-spread 返回 data 为空（源端可能改版）")
+    df = pd.DataFrame(rows)
+
+    missing = [k for k in _EBS_LG_REQUIRED if k not in df.columns]
+    if missing:
+        raise ValueError(
+            f"legulegu 返回缺少必需键 {missing}"
+            f"（实际键集: {sorted(str(c) for c in df.columns)[:12]}）"
+            "；源端结构变更且无本地适配规则，需人工裁定"
+        )
+
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date
+    df = df.rename(columns=dict(_EBS_LG_REQUIRED))
+
+    avg_key, renamed = _find_avg_column(df.columns)
+    if avg_key is None:
+        hist = _load_existing_avg() if history_avg is None else dict(history_avg)
+        date_key = df["日期"].map(lambda d: "" if pd.isna(d) else str(d).replace("-", ""))
+        df["股债利差均线"] = date_key.map(hist)
+        n_new = int(df["股债利差均线"].isna().sum())
+        _warn_once(
+            "ebs_lg: 源端 JSON 已无 peSpreadAverage（股债利差均线）→ 历史值回填、"
+            f"本批 {n_new} 行为新日期置 NaN；见 alt/spec.py KNOWN_ISSUES"
+        )
+    else:
+        df = df.rename(columns={avg_key: "股债利差均线"})
+        if renamed:
+            _warn_once(
+                f"ebs_lg: 源端键已改名 {avg_key!r} → 股债利差均线（本地兼容映射，"
+                "请核对语义）"
+            )
+
+    out = df[["日期", "沪深300指数", "股债利差", "股债利差均线"]].copy()
+    out["日期"] = pd.to_datetime(out["日期"], errors="coerce").dt.date
+    for col in ("沪深300指数", "股债利差", "股债利差均线"):
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    return out
+
+
+def fetch_stock_ebs_lg() -> pd.DataFrame:
+    """复刻 akshare `stock_ebs_lg` 的 legulegu 请求（鉴权方式保持一致）。"""
+    from akshare.stock_feature.stock_a_indicator import get_cookie_csrf, get_token_lg
+
+    params = {"token": get_token_lg(), "code": "000300.SH"}
+    r = requests.get(
+        EBS_LG_URL,
+        params=params,
+        timeout=ALT_HTTP_TIMEOUT,
+        **get_cookie_csrf(url=EBS_LG_PAGE),
+    )
+    r.raise_for_status()
+    return parse_legulegu_ebs(r.json())
+
+
+# ============================================================
+# 四、qvix_100etf_min（optbbs vix100.csv 分时快照）
+# ============================================================
+QVIX_100ETF_MIN_URL = "http://1.optbbs.com/d/csv/d/vix100.csv"
+
+_TZ_CN = timezone(timedelta(hours=8))  # 中国无夏令时，固定 UTC+8 足够
+_FROZEN_AGE_DAYS = 3.0  # Last-Modified 早于 3 个自然日 ⇒ 确认冻结（R2）
+
+
+def _parse_http_date(raw):
+    """HTTP 日期头 → aware datetime（UTC）；无法解析返回 None。"""
+    if not raw:
+        return None
+    try:
+        dt = parsedate_to_datetime(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _allowed_update_dates():
+    """「已更新」判定允许的 Last-Modified 日期 = 最近**已收盘**交易日（唯一值）。
+
+    ⚠ 比 03 字面「当日或上一交易日」更严，理由同项目既有"静默污染"纪律：
+      盘后采集时，只有"该交易日当天写入"的文件才是该日完整快照；
+      若同时接受上一交易日，会把昨日文件错标成今日数据（不报错、日期看着对）。
+    非交易日/盘前 → 最近已收盘交易日；交易日盘后 → 当日。
+    """
+    now = datetime.now()
+    today = now.strftime("%Y%m%d")
+    try:
+        from common.calendar import recent_trade_dates
+
+        ds = recent_trade_dates(3, end_date=today)
+    except Exception:
+        return {today}
+    cand = [d for d in ds if d <= today] if now.hour >= 15 else [d for d in ds if d < today]
+    return {cand[-1]} if cand else {today}
+
+
+def _decode_body(content: bytes) -> str:
+    """先取 bytes 再依次尝试 utf-8(BOM)/GBK 解码（不得改走第三方源）。"""
+    for enc in ("utf-8-sig", "gbk", "utf-8", "latin-1"):
+        try:
+            return content.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise SOURCE_INCOMPLETE("vix100.csv 正文无法按 utf-8/gbk 解码")
+
+
+def _time_to_minutes(val):
+    """'9:30:00' / '15:00' → 分钟数；无法解析返回 None。"""
+    try:
+        parts = str(val).strip().split(":")
+        return int(parts[0]) * 60 + int(parts[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def parse_vix100(text: str) -> pd.DataFrame:
+    """vix100.csv → 两列 DataFrame（time/qvix），与 akshare 同形。
+
+    关键点（02 §2.2 根因）：`dtype=str` 读入后 `to_numeric(errors="coerce")`
+    得到**新 Series**，再**构造新 DataFrame**——绝不在 str 列上原地赋值，
+    否则 pandas 3.0.3 抛 `TypeError: Invalid value ... for dtype 'str'`。
+    """
+    df = pd.read_csv(_io.StringIO(text), dtype=str)
+    if df.shape[1] < 2:
+        raise SOURCE_INCOMPLETE(f"vix100.csv 列数异常：{df.shape[1]}（至少需 2 列）")
+    df = df.iloc[:, :2]
+    df.columns = ["time", "qvix"]
+    qvix = pd.to_numeric(df["qvix"], errors="coerce")
+    return pd.DataFrame({"time": df["time"], "qvix": qvix})
+
+
+def evaluate_vix100(headers, content: bytes, now=None, allowed_dates=None):
+    """冻结/更新/歧义三分支判定（R2；顺序判定，不得跳步）。
+
+    返回：解析后的 DataFrame（仅"确认更新"分支）。
+    冻结 → SOURCE_FROZEN；歧义 → SOURCE_INCOMPLETE。两者均不写库。
+    """
+    lm = _parse_http_date((headers or {}).get("Last-Modified"))
+    now_utc = now or datetime.now(UTC)
+    if lm is None:
+        raise SOURCE_INCOMPLETE(
+            "vix100.csv 缺少 Last-Modified 响应头，无法判定源端是否冻结（保守不写库）"
+        )
+    age_days = (now_utc - lm).total_seconds() / 86400.0
+    lm_bj = lm.astimezone(_TZ_CN)
+
+    # ① 冻结：Last-Modified 早于 3 个自然日
+    if age_days > _FROZEN_AGE_DAYS:
+        raise SOURCE_FROZEN(
+            f"vix100.csv 源端冻结：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京时间，"
+            f"距今 {age_days:.1f} 天 > {_FROZEN_AGE_DAYS:.0f} 天），"
+            "按纪律不写入当日快照；见 alt/spec.py known_stale"
+        )
+
+    # ② 确认更新：Last-Modified 必须等于"最近已收盘交易日"（其余为歧义，见 ③）
+    allowed = allowed_dates if allowed_dates is not None else _allowed_update_dates()
+    if lm_bj.strftime("%Y%m%d") not in allowed:
+        raise SOURCE_INCOMPLETE(
+            f"vix100.csv 无法判定为已更新：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京）"
+            f"不等于最近已收盘交易日（允许 {sorted(allowed)}），保守不写库"
+        )
+
+    # 结构性断言：行数 200–260、日内覆盖 9:30–15:00、数值列可解析
+    df = parse_vix100(_decode_body(content))
+    if not (200 <= len(df) <= 260):
+        raise SOURCE_INCOMPLETE(
+            f"vix100.csv 行数异常：{len(df)}（预期 200–260，实测历史约 239 行/日）"
+        )
+    minutes = [m for m in (_time_to_minutes(t) for t in df["time"]) if m is not None]
+    if not minutes:
+        raise SOURCE_INCOMPLETE("vix100.csv 无可用 time 值，无法确认日内完整性")
+    if min(minutes) > 9 * 60 + 31:
+        raise SOURCE_INCOMPLETE(
+            f"vix100.csv 首行时刻 {min(minutes) // 60}:{min(minutes) % 60:02d} 晚于 9:31，"
+            "日内不完整"
+        )
+    if max(minutes) < 15 * 60:
+        raise SOURCE_INCOMPLETE(
+            f"vix100.csv 末行时刻 {max(minutes) // 60}:{max(minutes) % 60:02d} 未达 15:00，"
+            "源端当日未写完（不写库）"
+        )
+    if int(df["qvix"].notna().sum()) == 0:
+        raise SOURCE_INCOMPLETE("vix100.csv 的 qvix 列清洗后全部为空，不写库")
+    return df
+
+
+def fetch_index_option_100etf_min_qvix() -> pd.DataFrame:
+    """本地适配 optbbs vix100.csv：冻结/歧义抛可读异常，确认更新才返回数据。"""
+    r = requests.get(QVIX_100ETF_MIN_URL, timeout=ALT_HTTP_TIMEOUT)
+    r.raise_for_status()
+    return evaluate_vix100(r.headers, r.content)
+
+
+# ============================================================
+# 五、分派表（仅登记本单两张表；其余一律 None）
+# ============================================================
+_OVERRIDES = {
+    "stock_ebs_lg": fetch_stock_ebs_lg,
+    "index_option_100etf_min_qvix": fetch_index_option_100etf_min_qvix,
+}
