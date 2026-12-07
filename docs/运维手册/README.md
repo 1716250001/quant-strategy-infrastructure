@@ -79,15 +79,25 @@
 - `--json` 只约束 stdout 为纯 JSON，不改变退出码；失败提示写 stderr。
 - 逐命令映射与已知缺口见 `代码/cli/README.md` §退出码契约。
 
-## 七、残锁处置（2026-11-22 D9）
+## 七、残锁处置（2026-11-22 D9；2026-12-07 增 `.backup.lock` 例外）
 
-运行中可能留下三类锁文件，**一律不自动删除**（防误删活锁）：
+运行中可能留下下列锁文件。除 `.backup.lock` 外，**一律不自动删除**（防误删活锁）：
 
 | 锁 | 位置 | 超时/内容 |
 |---|---|---|
 | 断点锁 | `<表目录>/.checkpoint.json.lock` | 文件内容 `PID 时间戳`；`FileLock(timeout=30s)` |
 | parquet 目录写锁 | `<表目录>/.write.lock` | 文件内容 `PID 时间戳`；**目录写锁超时 300s** |
 | 计划任务锁 | `market_data/.schedule.lock` | 文件内容 `PID 时间戳`；日更入口持有 |
+| 备份锁 | `_backup/.backup.lock` | JSON `pid/host/started_at/token`（兼容旧版纯 PID）；锁龄阈值 6h |
+
+**`.backup.lock` 为例外**：按 REQ-20261207-01 规则由 `db backup` 启动时自动判定并清理——
+同主机死 PID、PID 复用且锁龄 >6h、锁损坏且锁龄 >6h 三类才隔离清锁，并写
+`_backup\alerts\TRAE-DATA-BACKUP-LOCK-<YYYYMMDD>.md`（同日追加）；活 PID（含不可判定）
+与跨主机锁仍保留并拒绝备份。已知边界：主机名变更、系统时钟回拨、跨主机 legacy 纯 PID
+锁无法识别（按本机处理），共享目录场景需人工确认。
+
+> 回滚 `tools\data_backup.py` 到旧版前，须确认 `_backup\.backup.lock` 不存在（旧版不识别
+> JSON 锁）；存在则先确认无进程持锁后人工删除。
 
 处置步骤：
 
@@ -123,7 +133,7 @@
 | `db schema-align` | 跨年度分区 schema 漂移扫描/修复（≠ `db schema` 的建表定义校验） | `scan` / `fix` `[tables ...]` `--all` |
 | `db fingerprint` | 全库指纹门禁（独立，不与 `db audit` 合并） | `--build` `--verify` `--report` `--deep` `--allow-added` `--root` `--baseline` |
 | `db meta-close` | 元数据刷新后的 R12 收尾（声明重算/补表重建） | 默认干跑；`--apply`/`--execute` 写盘（先自动备份）并整跑 `regress` |
-| `db backup` | 日备（硬链快照＋校验） | `--status` 只读；`--mirror` 日备（默认干跑）；`--execute`/`--apply` 真跑 |
+| `db backup` | 日备（硬链快照＋校验；启动自动判定死 PID/超龄锁并写 `_backup\alerts\TRAE-DATA-BACKUP-LOCK-<日期>.md`） | `--status` 只读；`--mirror` 日备（默认干跑）；`--execute`/`--apply` 真跑 |
 | `db stale-fix` | 基金 `source_empty` 注册表对账 | 默认干跑（`--dry-run` 显式优先）；`--apply`/`--execute` 清理并同步 evidence/count（先自备份）；`--json` |
 | `db health` | 数据库健康摘要（默认轻量） | 首次 `--full` 建立 audit/fingerprint 缓存；`--strict` 红/黄/缓存过期 ⇒ rc=1；`--json` |
 

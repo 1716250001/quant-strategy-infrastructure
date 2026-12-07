@@ -23,6 +23,18 @@ tools/data_backup.py — 全量数据冷备清单与校验（DB3；对齐 btf co
     （数据根按日更新，隔日对源 verify 会"报正常更新"，属预期）。
 已注册为 `db backup` 子命令（R10-1／§427；§428 裁「不注册进 main.py」约束作废，mirror() 本体仍不改）。
 
+锁协议（REQ-20261207-01）：
+  · `_backup\\.backup.lock` 为 JSON `{"pid","host","started_at","token"}`，兼容旧版纯 PID；
+  · 同主机死 PID / PID 复用且锁龄 >6h / 锁损坏且锁龄 >6h → 隔离旧锁、写告警、继续；
+    活 PID（含不可判定）与跨主机锁一律 RC_LOCKED，不自动清（活锁优先于锁龄）；
+  · 隔离前按 (mtime_ns, size, raw) 校验锁身份，防止把并发进程刚建立的新锁误隔离；
+  · Windows 存活探测用 stdlib ctypes 的 OpenProcess/GetExitCodeProcess/GetProcessTimes，
+    **禁用 os.kill 与 psutil**；
+  · 告警：`_backup\\alerts\\TRAE-DATA-BACKUP-LOCK-<YYYYMMDD>.md`（同日追加），写失败不阻断备份；
+  · 已知边界：主机名变更与系统时钟回拨会让旧锁被判为跨主机/活锁而不清；跨主机 legacy
+    纯 PID 锁无法识别（按本机处理），共享目录场景需人工确认；
+  · 回滚：旧版代码不识别 JSON 锁，回滚前须确认 `_backup` 无残留 `.backup.lock` 并人工删除。
+
 用法：
     python tools/data_backup.py --make-manifest
     python tools/data_backup.py --make-manifest --root "D:\\全量数据" --out "D:\\量化策略\\备份\\data-backup" --reason "首次基线"
@@ -38,9 +50,11 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tarfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -57,6 +71,24 @@ RC_OK = 0  # 本次真生成了快照
 RC_EXISTS = 1  # 今日快照已存在（幂等跳过，非错误）
 RC_FAIL = 2  # 真失败（数据根不存在 / sha256 mismatch）
 RC_LOCKED = 3  # 已有备份在跑（并发跳过，非错误）
+
+# 备份锁判定常量（REQ-20261207-01）：锁龄只用于「无法确认持有者」的场景，
+# 活 PID 优先级最高（活锁 + 超龄仍拒绝）。
+LOCK_TTL = 6 * 3600  # 锁龄阈值：6h
+LOCK_TOLERANCE = 120  # PID 复用容差：进程创建时间晚于锁 mtime+120s 视为复用
+_LOCK_NAME = ".backup.lock"
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_ACCESS_DENIED = 5
+_ERROR_INVALID_PARAMETER = 87
+_STILL_ACTIVE = 259
+
+
+class _LockChangedError(Exception):
+    """锁在判定与隔离之间发生变化：不得清理，重新读锁判定。"""
+
+
+class _LockRollbackError(Exception):
+    """隔离后身份校验失败且无法回滚：告警并停止备份。"""
 
 
 def rc_desc(rc):
@@ -368,27 +400,501 @@ def _write_report(dst: Path, stats: dict, bad: list[str], extra: str = "") -> Pa
     return rp
 
 
+# ── 备份锁：存活探测 / 读写 / 判定 / 告警（REQ-20261207-01）────────────────────
+_K32 = None
+
+
+def _host() -> str:
+    """本机主机名（锁归属判定用；比较不区分大小写）。"""
+    return socket.gethostname()
+
+
+def _kernel32():
+    """惰性加载 kernel32 并声明函数签名（Windows 存活探测唯一入口）。"""
+    global _K32
+    if _K32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.GetProcessTimes.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        )
+        k32.GetProcessTimes.restype = wintypes.BOOL
+        _K32 = k32
+    return _K32
+
+
+def _pid_alive(pid: int) -> bool | None:
+    """Windows 存活探测：True=存活 / False=不存在 / None=不可判定（按存活处理）。
+
+    ⛔ 禁用 `os.kill(pid, 0)`：Windows 上除 CTRL_* 事件外一律走 TerminateProcess，
+    会直接杀死持锁备份进程（评审 P0-2）；这里只读探测，不触碰目标进程。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = _kernel32()
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == _ERROR_INVALID_PARAMETER:
+                return False
+            if err == _ERROR_ACCESS_DENIED:
+                return True  # 无权查询但进程存在 → 按存活
+            return None  # 其余错误：不可判定，按存活
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == _STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _proc_create_time(pid: int) -> float | None:
+    """进程创建时间（epoch 秒），用于 PID 复用判定；取不到（含进程不存在）返回 None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = _kernel32()
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            created = wintypes.FILETIME()
+            exited = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            ok = k32.GetProcessTimes(
+                handle,
+                ctypes.byref(created),
+                ctypes.byref(exited),
+                ctypes.byref(kernel),
+                ctypes.byref(user),
+            )
+            if not ok:
+                return None
+            ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+            return ticks / 1e7 - 11644473600.0  # FILETIME(1601) → Unix epoch
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _read_lock(lock: Path) -> dict:
+    """单次打开读取锁文件，返回同一句柄的身份快照（P0-1-R）。
+
+    kind：json=新版 JSON 锁 / legacy=旧版纯 PID / corrupt=空或损坏 /
+    missing=打开前已消失（竞态） / error=打开、stat 或读取失败（调用方按 RC_FAIL）。
+    `mtime_ns/size/raw` 取自同一次打开，供隔离前身份比对。
+    """
+    info = {
+        "kind": "corrupt",
+        "pid": None,
+        "host": None,
+        "token": None,
+        "raw": "",
+        "mtime": 0.0,
+        "mtime_ns": 0,
+        "size": 0,
+        "error": None,
+    }
+    fd = None
+    last_error = None
+    for attempt in range(3):
+        try:
+            fd = os.open(lock, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            break
+        except FileNotFoundError:
+            info["kind"] = "missing"
+            return info
+        except OSError as e:
+            last_error = e
+            # Windows 正在写入的新锁会短暂拒绝读（Errno 13/WinError 32），退避重试
+            transient = getattr(e, "winerror", None) == 32 or e.errno == 13
+            if transient and attempt < 2:
+                time.sleep(0.02)
+                continue
+            break
+    if fd is None:
+        info["kind"] = "error"
+        info["error"] = f"stat 失败: {last_error}"
+        info["mtime"] = time.time()
+        return info
+    try:
+        try:
+            st = os.fstat(fd)
+        except OSError as e:
+            info["kind"] = "error"
+            info["error"] = f"stat 失败: {e}"
+            info["mtime"] = time.time()
+            return info
+        info["mtime"] = st.st_mtime
+        info["mtime_ns"] = st.st_mtime_ns
+        info["size"] = st.st_size
+        chunks: list[bytes] = []
+        try:
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        except OSError as e:
+            info["kind"] = "error"
+            info["error"] = f"读取失败: {e}"
+            return info
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks).decode("utf-8", errors="replace")
+    info["raw"] = raw
+    text = raw.strip()
+    if text.isdigit() and 1 < int(text) < 2**22:
+        info["kind"] = "legacy"
+        info["pid"] = int(text)
+        return info
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        pid, host, token = obj.get("pid"), obj.get("host"), obj.get("token")
+        if type(pid) is int and 0 < pid < 2**22 and isinstance(host, str) and host.strip():
+            info.update(
+                kind="json", pid=pid, host=host, token=token if isinstance(token, str) else None
+            )
+            return info
+    info["kind"] = "corrupt"
+    return info
+
+
+def _same_lock(a: dict, b: dict) -> bool:
+    """两份读取快照是否指向同一把锁（mtime_ns + size + raw 全等）。"""
+    return (
+        a.get("mtime_ns") == b.get("mtime_ns")
+        and a.get("size") == b.get("size")
+        and (a.get("raw") or "") == (b.get("raw") or "")
+    )
+
+
+def _classify_lock(info: dict) -> tuple[str, str]:
+    """按锁状态矩阵给出动作与原因：cleanup / locked / fail / retry（missing 竞态）。
+
+    纯判定，不读不写；`_pid_alive` / `_proc_create_time` 可在单测中 monkeypatch。
+    活 PID 优先于锁龄：锁龄只用于「PID 不存在 / PID 复用 / 内容损坏」三类无法确认持有者的场景。
+    """
+    kind = info.get("kind")
+    if kind == "missing":
+        return "retry", "锁在判定期间消失（竞态）"
+    if kind == "error":
+        return "fail", info.get("error") or "锁读取失败"
+    age = max(0.0, time.time() - (info.get("mtime") or 0.0))
+    ttl_h = LOCK_TTL / 3600
+    if kind == "corrupt":
+        if age > LOCK_TTL:
+            return "cleanup", f"锁内容损坏且锁龄 {age / 3600:.1f}h > {ttl_h:.0f}h"
+        return "locked", f"锁内容损坏但锁龄 {age / 3600:.1f}h ≤ {ttl_h:.0f}h（可能在写入中）"
+    if kind == "json" and (info.get("host") or "").strip().lower() != _host().strip().lower():
+        return "locked", f"锁属于其他主机 {info.get('host')!r}，不自动清理"
+    pid = info.get("pid")
+    alive = _pid_alive(pid)
+    if alive is False:
+        return "cleanup", f"PID {pid} 不存在"
+    if alive is None:
+        return "locked", f"PID {pid} 存活状态不可判定，按存活处理"
+    created = _proc_create_time(pid)
+    if created is None:
+        return "locked", f"PID {pid} 存活，创建时间不可得，按存活处理"
+    if created <= (info.get("mtime") or 0.0) + LOCK_TOLERANCE:
+        return "locked", f"PID {pid} 存活且创建时间不晚于锁（身份一致）"
+    if age > LOCK_TTL:
+        return (
+            "cleanup",
+            f"PID {pid} 存活但为复用（创建晚于锁 {LOCK_TOLERANCE}s）"
+            f"且锁龄 {age / 3600:.1f}h > {ttl_h:.0f}h",
+        )
+    return "locked", f"PID {pid} 疑似复用但锁龄 {age / 3600:.1f}h ≤ {ttl_h:.0f}h，保守拒绝"
+
+
+def _acquire_lock(lock: Path, token: str) -> None:
+    """O_CREAT|O_EXCL 抢锁并写入 JSON；写失败时尽力清理自建锁后抛出。"""
+    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    payload = json.dumps(
+        {
+            "pid": os.getpid(),
+            "host": _host(),
+            "started_at": datetime.now().isoformat(timespec="seconds"),
+            "token": token,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    try:
+        os.write(fd, payload)
+    except OSError:
+        os.close(fd)
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+
+
+def _release_lock(lock: Path, token: str) -> None:
+    """仅当锁内 pid+token 与自身一致才删除；否则保留并警告（所有权保护）。"""
+    try:
+        raw = lock.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        print(f"[WARN] 释放锁失败（读取 {lock}）：{e}")
+        return
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        obj = None
+    if not isinstance(obj, dict) or obj.get("pid") != os.getpid() or obj.get("token") != token:
+        print(f"[WARN] 锁已被接管（{lock}），不删除非本进程的锁")
+        return
+    try:
+        os.remove(lock)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"[WARN] 释放锁失败（{lock}）：{e}")
+
+
+def _quarantine_lock(lock: Path, expected: dict) -> Path:
+    """校验当前锁与判定快照一致后隔离；不一致抛 `_LockChangedError`（不清理未知锁）。
+
+    改名前后各比对一次 `(mtime_ns, size, raw)`；改名后隔离件缺失（Windows 并发 rename
+    幽灵成功）视为锁已被并发进程接管，重试判定；内容不一致则尽力改回原路径，回滚失败抛
+    `_LockRollbackError`。WinError 5/32 按 0.3s/1.0s/2.0s 退避重试（共 4 次）。
+    """
+    current = _read_lock(lock)
+    if current["kind"] == "missing":
+        raise FileNotFoundError(str(lock))
+    if current["kind"] == "error":
+        raise OSError(current.get("error") or f"读取锁失败: {lock}")
+    if not _same_lock(current, expected):
+        raise _LockChangedError("锁在判定与隔离之间已变化，未清理")
+    target = lock.with_name(
+        f"{lock.name}.stale-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    )
+    last_error = None
+    for delay in (0.0, 0.3, 1.0, 2.0):  # 共 4 次尝试
+        if delay:
+            time.sleep(delay)
+        try:
+            os.rename(lock, target)
+            break
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            last_error = e
+            if getattr(e, "winerror", None) not in (_ERROR_ACCESS_DENIED, 32):
+                raise
+    else:
+        if last_error is None:
+            raise OSError(f"隔离锁失败: {lock}")
+        raise last_error
+    after = _read_lock(target)
+    if after["kind"] == "error":
+        raise _LockRollbackError(f"隔离后读取失败: {after.get('error')}")
+    if after["kind"] == "missing":
+        # Windows 并发 rename 存在「幽灵成功」：两个进程都返回成功，但只有一个目标落盘；
+        # 本进程的隔离件不存在 ⇒ 锁已被并发进程接管，重试判定（不得升级为 RC_FAIL）。
+        raise _LockChangedError("隔离件不存在，锁已被并发进程接管，重新判定")
+    if not _same_lock(after, expected):
+        if lock.exists():
+            raise _LockRollbackError("隔离后校验不一致，且原路径已被新锁占用，无法回滚")
+        try:
+            os.rename(target, lock)
+        except OSError as e:
+            raise _LockRollbackError(f"隔离后校验不一致且回滚失败: {e}") from e
+        raise _LockChangedError("隔离后校验不一致，已回滚并重新判定")
+    return target
+
+
+def _write_lock_alert(
+    info: dict, reason: str, action: str, new_pid: int, new_token: str
+) -> Path | None:
+    """追加锁告警 Markdown；任何异常只降级 stdout 并返回 None，不阻断备份。"""
+    try:
+        age = max(0.0, time.time() - (info.get("mtime") or 0.0))
+        raw = (info.get("raw") or "").strip() or "（空）"
+        kind = "legacy（旧版纯 PID）" if info.get("kind") == "legacy" else info.get("kind")
+        lines = [
+            f"## {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 备份锁判定",
+            "",
+            f"- 主机：{_host()}",
+            f"- 锁路径：`{MIRROR_ROOT / _LOCK_NAME}`",
+            f"- 锁格式：{kind}",
+            f"- 锁龄：{age / 3600:.1f}h（阈值 {LOCK_TTL / 3600:.0f}h）",
+            f"- 判定：{reason}",
+            f"- 旧锁内容：`{raw}`",
+            f"- 处置：{action}",
+            f"- 本次进程：pid={new_pid} token={new_token}",
+            "",
+        ]
+        alerts = MIRROR_ROOT / "alerts"
+        alerts.mkdir(parents=True, exist_ok=True)
+        path = alerts / f"TRAE-DATA-BACKUP-LOCK-{datetime.now().strftime('%Y%m%d')}.md"
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
+    except Exception as e:
+        print(f"[WARN] 告警写入失败（{e}），已降级为 stdout")
+        return None
+
+
+def _append_alert_result(path: Path | None, rc: int) -> None:
+    """在告警块末尾回填备份结果；告警失败不阻断备份。"""
+    if path is None:
+        return
+    try:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"- 备份结果：{rc_desc(rc)}（rc={rc}）\n\n")
+    except OSError as e:
+        print(f"[WARN] 告警结果回填失败（{e}）")
+
+
 def mirror(src: Path = DEFAULT_ROOT, weekly: bool = True) -> int:
-    """日备（方案 A）：`D:\\全量数据\\_backup\\daily\\YYYYMMDD`，7 版轮转＋周备 4 版。"""
+    """日备（方案 A）：`D:\\全量数据\\_backup\\daily\\YYYYMMDD`，7 版轮转＋周备 4 版。
+
+    锁协议（REQ-20261207-01）：`.backup.lock` 为 JSON
+    `{"pid","host","started_at","token"}`，兼容旧版纯 PID；锁龄按 mtime，TTL=6h。
+      · 活 PID（含不可判定）/ 跨主机 → RC_LOCKED，锁保留；
+      · 同主机死 PID / PID 复用且锁龄 >6h / 锁损坏且锁龄 >6h → 隔离旧锁、
+        写 `_backup\\alerts\\TRAE-DATA-BACKUP-LOCK-<YYYYMMDD>.md` 后继续备份；
+      · 读锁/隔离失败 → RC_FAIL + 告警，不继续；
+      · 清锁后重新 O_CREAT|O_EXCL 抢锁，抢不到 → RC_LOCKED。
+    """
     if not src.is_dir():
         print(f"[FAIL] 数据根不存在: {src}")
         return RC_FAIL
     MIRROR_ROOT.mkdir(parents=True, exist_ok=True)
-    lock = MIRROR_ROOT / ".backup.lock"
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        print(f"[FAIL] 已有备份在跑（锁 {lock}）；确认无进程后可手动删除该文件再试")
-        return RC_LOCKED
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
+    lock = MIRROR_ROOT / _LOCK_NAME
+    token = uuid.uuid4().hex
+    owned = False
+    alert_path: Path | None = None
+    rc = RC_FAIL
+
+    retries = 0
+    while True:
+        try:
+            _acquire_lock(lock, token)
+            owned = True
+            break
+        except FileExistsError:
+            info = _read_lock(lock)
+            action, reason = _classify_lock(info)
+            if action == "retry":
+                retries += 1
+                if retries > 1:
+                    print(f"[FAIL] 抢锁竞态反复出现（{lock}），放弃本轮备份")
+                    return RC_LOCKED
+                continue
+            if action == "cleanup":
+                try:
+                    quarantined = _quarantine_lock(lock, info)
+                except FileNotFoundError:
+                    retries += 1
+                    if retries > 1:
+                        print(f"[FAIL] 抢锁竞态反复出现（{lock}），放弃本轮备份")
+                        return RC_LOCKED
+                    continue
+                except _LockChangedError as e:
+                    print(f"[WARN] {e}；重新判定锁")
+                    alert_path = _write_lock_alert(
+                        info, f"{reason}；{e}", "锁已变化，未清理，重新判定", os.getpid(), token
+                    )
+                    retries += 1
+                    if retries > 1:
+                        print(f"[FAIL] 抢锁竞态反复出现（{lock}），放弃本轮备份")
+                        _append_alert_result(alert_path, RC_LOCKED)
+                        return RC_LOCKED
+                    continue
+                except _LockRollbackError as e:
+                    print(f"[FAIL] {e}")
+                    alert_path = _write_lock_alert(
+                        info,
+                        f"{reason}；{e}",
+                        "隔离后校验失败且回滚失败，停止备份",
+                        os.getpid(),
+                        token,
+                    )
+                    _append_alert_result(alert_path, RC_FAIL)
+                    return RC_FAIL
+                except OSError as e:
+                    print(f"[FAIL] 隔离旧锁失败（{lock}）：{e}")
+                    alert_path = _write_lock_alert(
+                        info,
+                        f"{reason}；隔离失败：{e}",
+                        "隔离失败，未继续备份",
+                        os.getpid(),
+                        token,
+                    )
+                    _append_alert_result(alert_path, RC_FAIL)
+                    return RC_FAIL
+                try:
+                    info["raw"] = quarantined.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+                alert_path = _write_lock_alert(
+                    info, reason, "隔离旧锁并重建后继续备份", os.getpid(), token
+                )
+                print(f"[WARN] {reason}；旧锁已隔离为 {quarantined.name}，继续备份")
+                try:
+                    quarantined.unlink()
+                except OSError:
+                    pass
+                continue
+            if action == "locked":
+                cross_host = info.get("kind") == "json" and (
+                    (info.get("host") or "").strip().lower() != _host().strip().lower()
+                )
+                if cross_host:
+                    print(f"[WARN] {reason}（锁保留，不自动清理）")
+                    alert_path = _write_lock_alert(
+                        info, reason, "跨主机锁，拒绝备份且不清理", os.getpid(), token
+                    )
+                print(f"[FAIL] 已有备份在跑（{reason}）；锁保留 {lock}")
+                _append_alert_result(alert_path, RC_LOCKED)
+                return RC_LOCKED
+            alert_path = _write_lock_alert(
+                info, reason, "锁判定失败，未继续备份", os.getpid(), token
+            )
+            _append_alert_result(alert_path, RC_FAIL)
+            print(f"[FAIL] 锁判定失败：{reason}")
+            return RC_FAIL
+        except OSError as e:
+            print(f"[FAIL] 建锁失败（{lock}）：{e}")
+            return RC_FAIL
+
     try:
         stamp = datetime.now().strftime("%Y%m%d")
         daily_root = MIRROR_ROOT / "daily"
         dst = daily_root / stamp
         if dst.exists():
             print(f"[SKIP] 今日快照已存在：{dst}（幂等，非错误）")
-            return RC_EXISTS
+            rc = RC_EXISTS
+            return rc
         prevs = (
             sorted([d for d in daily_root.iterdir() if d.is_dir() and not d.name.startswith(".")])
             if daily_root.is_dir()
@@ -405,7 +911,8 @@ def mirror(src: Path = DEFAULT_ROOT, weekly: bool = True) -> int:
             print(f"[FAIL] sha256 mismatch {len(bad)} 条（不静默，保留 {stage} 供排查）")
             for x in bad[:20]:
                 print(f"  [DIFF] {x}")
-            return RC_FAIL
+            rc = RC_FAIL
+            return rc
         stage.rename(dst)
         with open(dst / "sha256.jsonl", "w", encoding="utf-8", newline="\n") as f:
             for e in entries:
@@ -427,12 +934,14 @@ def mirror(src: Path = DEFAULT_ROOT, weekly: bool = True) -> int:
         if removed:
             print(f"[i] 轮转滚出: {', '.join(removed)}")
         print("[OK] 备份成功，mismatch=0")
-        return RC_OK
+        rc = RC_OK
+        return rc
     finally:
-        try:
-            os.remove(lock)
-        except OSError:
-            pass
+        if owned:
+            try:
+                _append_alert_result(alert_path, rc)
+            finally:
+                _release_lock(lock, token)
 
 
 def package(out: Path | None = None) -> int:
