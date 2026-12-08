@@ -15,7 +15,8 @@ alt/sources.py — 表级取数覆盖（REQ-20261204-01）
 
 本模块只做**最小取数适配**（不升级 akshare/pandas、不改 site-packages）：
   1. 按 akshare 函数名分派（`get_fetcher`）；未登记的函数一律返回 None，
-     由 `alt/backfill.py` 回落 `getattr(ak, ...)`，其余 72 张表零变化；
+     由 `alt/backfill.py` 回落 `getattr(ak, ...)`，未登记的表零变化
+     （REQ-20261207-02 起扩为 9 张 qvix 分时表，见 `_QVIX_MIN_FILES`）；
   2. 覆盖函数返回**与 akshare 同形**的 DataFrame，仍经 `limiter.call`
      执行（限流/异常分类不变），归一化与落盘复用既有路径；
   3. 源端冻结/不完整时抛可读异常（类名即错误前缀，见下）。
@@ -28,8 +29,9 @@ alt/sources.py — 表级取数覆盖（REQ-20261204-01）
 
 import io as _io
 import os
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 
 import pandas as pd
 import requests
@@ -193,7 +195,7 @@ def fetch_stock_ebs_lg() -> pd.DataFrame:
 
 
 # ============================================================
-# 四、qvix_100etf_min（optbbs vix100.csv 分时快照）
+# 四、qvix 分时表（optbbs vix*.csv 分时快照；REQ-20261207-02 起 9 张统一判定）
 # ============================================================
 QVIX_100ETF_MIN_URL = "http://1.optbbs.com/d/csv/d/vix100.csv"
 
@@ -221,6 +223,9 @@ def _allowed_update_dates():
       盘后采集时，只有"该交易日当天写入"的文件才是该日完整快照；
       若同时接受上一交易日，会把昨日文件错标成今日数据（不报错、日期看着对）。
     非交易日/盘前 → 最近已收盘交易日；交易日盘后 → 当日。
+
+    REQ-20261207-02（02 P0-2）：日历不可用/候选为空时 fail-closed，
+    不得退回 `{today}`——否则周末/节假日源端重传旧文件会被误收。
     """
     now = datetime.now()
     today = now.strftime("%Y%m%d")
@@ -228,20 +233,24 @@ def _allowed_update_dates():
         from common.calendar import recent_trade_dates
 
         ds = recent_trade_dates(3, end_date=today)
-    except Exception:
-        return {today}
+    except Exception as exc:
+        raise SOURCE_INCOMPLETE(
+            "交易日历不可用，无法确认最近已收盘交易日，保守不写库"
+        ) from exc
     cand = [d for d in ds if d <= today] if now.hour >= 15 else [d for d in ds if d < today]
-    return {cand[-1]} if cand else {today}
+    if not cand:
+        raise SOURCE_INCOMPLETE("交易日历候选为空，无法确认最近已收盘交易日，保守不写库")
+    return {cand[-1]}
 
 
-def _decode_body(content: bytes) -> str:
+def _decode_body(content: bytes, label: str = "vix100.csv") -> str:
     """先取 bytes 再依次尝试 utf-8(BOM)/GBK 解码（不得改走第三方源）。"""
     for enc in ("utf-8-sig", "gbk", "utf-8", "latin-1"):
         try:
             return content.decode(enc)
         except UnicodeDecodeError:
             continue
-    raise SOURCE_INCOMPLETE("vix100.csv 正文无法按 utf-8/gbk 解码")
+    raise SOURCE_INCOMPLETE(f"{label} 正文无法按 utf-8/gbk 解码")
 
 
 def _time_to_minutes(val):
@@ -253,7 +262,7 @@ def _time_to_minutes(val):
         return None
 
 
-def parse_vix100(text: str) -> pd.DataFrame:
+def parse_vix100(text: str, label: str = "vix100.csv") -> pd.DataFrame:
     """vix100.csv → 两列 DataFrame（time/qvix），与 akshare 同形。
 
     关键点（02 §2.2 根因）：`dtype=str` 读入后 `to_numeric(errors="coerce")`
@@ -262,24 +271,25 @@ def parse_vix100(text: str) -> pd.DataFrame:
     """
     df = pd.read_csv(_io.StringIO(text), dtype=str)
     if df.shape[1] < 2:
-        raise SOURCE_INCOMPLETE(f"vix100.csv 列数异常：{df.shape[1]}（至少需 2 列）")
+        raise SOURCE_INCOMPLETE(f"{label} 列数异常：{df.shape[1]}（至少需 2 列）")
     df = df.iloc[:, :2]
     df.columns = ["time", "qvix"]
     qvix = pd.to_numeric(df["qvix"], errors="coerce")
     return pd.DataFrame({"time": df["time"], "qvix": qvix})
 
 
-def evaluate_vix100(headers, content: bytes, now=None, allowed_dates=None):
-    """冻结/更新/歧义三分支判定（R2；顺序判定，不得跳步）。
+def evaluate_vix100(headers, content: bytes, now=None, allowed_dates=None, label="vix100.csv"):
+    """qvix 分时表统一判定（R2 / REQ-20261207-02；顺序判定，不得跳步）。
 
-    返回：解析后的 DataFrame（仅"确认更新"分支）。
-    冻结 → SOURCE_FROZEN；歧义 → SOURCE_INCOMPLETE。两者均不写库。
+    顺序：缺/坏 Last-Modified → 冻结（>3 天）→ 日期允许集 → 时刻门槛（≥15:00）
+    → 结构校验。冻结 → SOURCE_FROZEN；其余不可判定 → SOURCE_INCOMPLETE。
+    返回：解析后的 DataFrame（仅"确认更新"分支）；拒绝路径不写库。
     """
     lm = _parse_http_date((headers or {}).get("Last-Modified"))
     now_utc = now or datetime.now(UTC)
     if lm is None:
         raise SOURCE_INCOMPLETE(
-            "vix100.csv 缺少 Last-Modified 响应头，无法判定源端是否冻结（保守不写库）"
+            f"{label} 缺少 Last-Modified 响应头，无法判定源端是否冻结（保守不写库）"
         )
     age_days = (now_utc - lm).total_seconds() / 86400.0
     lm_bj = lm.astimezone(_TZ_CN)
@@ -287,54 +297,86 @@ def evaluate_vix100(headers, content: bytes, now=None, allowed_dates=None):
     # ① 冻结：Last-Modified 早于 3 个自然日
     if age_days > _FROZEN_AGE_DAYS:
         raise SOURCE_FROZEN(
-            f"vix100.csv 源端冻结：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京时间，"
+            f"{label} 源端冻结：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京时间，"
             f"距今 {age_days:.1f} 天 > {_FROZEN_AGE_DAYS:.0f} 天），"
             "按纪律不写入当日快照；见 alt/spec.py known_stale"
         )
 
-    # ② 确认更新：Last-Modified 必须等于"最近已收盘交易日"（其余为歧义，见 ③）
+    # ② 确认更新：Last-Modified 日期必须等于"最近已收盘交易日"
     allowed = allowed_dates if allowed_dates is not None else _allowed_update_dates()
     if lm_bj.strftime("%Y%m%d") not in allowed:
         raise SOURCE_INCOMPLETE(
-            f"vix100.csv 无法判定为已更新：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京）"
+            f"{label} 无法判定为已更新：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京）"
             f"不等于最近已收盘交易日（允许 {sorted(allowed)}），保守不写库"
         )
 
-    # 结构性断言：行数 200–260、日内覆盖 9:30–15:00、数值列可解析
-    df = parse_vix100(_decode_body(content))
+    # ②b 时刻门槛（REQ-20261207-02）：同日但早于 15:00 ⇒ 盘前/未收盘文件
+    if lm_bj.time() < time(15, 0):
+        raise SOURCE_INCOMPLETE(
+            f"{label} 未到收盘快照：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京）"
+            "早于 15:00，疑为盘前写入的上一交易日完整文件，保守不写库"
+        )
+
+    # ③ 结构性断言：行数 200–260、日内覆盖 9:30–15:00、数值列可解析
+    df = parse_vix100(_decode_body(content, label), label)
     if not (200 <= len(df) <= 260):
         raise SOURCE_INCOMPLETE(
-            f"vix100.csv 行数异常：{len(df)}（预期 200–260，实测历史约 239 行/日）"
+            f"{label} 行数异常：{len(df)}（预期 200–260，实测历史约 239 行/日）"
         )
     minutes = [m for m in (_time_to_minutes(t) for t in df["time"]) if m is not None]
     if not minutes:
-        raise SOURCE_INCOMPLETE("vix100.csv 无可用 time 值，无法确认日内完整性")
+        raise SOURCE_INCOMPLETE(f"{label} 无可用 time 值，无法确认日内完整性")
     if min(minutes) > 9 * 60 + 31:
         raise SOURCE_INCOMPLETE(
-            f"vix100.csv 首行时刻 {min(minutes) // 60}:{min(minutes) % 60:02d} 晚于 9:31，"
+            f"{label} 首行时刻 {min(minutes) // 60}:{min(minutes) % 60:02d} 晚于 9:31，"
             "日内不完整"
         )
     if max(minutes) < 15 * 60:
         raise SOURCE_INCOMPLETE(
-            f"vix100.csv 末行时刻 {max(minutes) // 60}:{max(minutes) % 60:02d} 未达 15:00，"
+            f"{label} 末行时刻 {max(minutes) // 60}:{max(minutes) % 60:02d} 未达 15:00，"
             "源端当日未写完（不写库）"
         )
     if int(df["qvix"].notna().sum()) == 0:
-        raise SOURCE_INCOMPLETE("vix100.csv 的 qvix 列清洗后全部为空，不写库")
+        raise SOURCE_INCOMPLETE(f"{label} 的 qvix 列清洗后全部为空，不写库")
     return df
 
 
-def fetch_index_option_100etf_min_qvix() -> pd.DataFrame:
-    """本地适配 optbbs vix100.csv：冻结/歧义抛可读异常，确认更新才返回数据。"""
-    r = requests.get(QVIX_100ETF_MIN_URL, timeout=ALT_HTTP_TIMEOUT)
+_QVIX_MIN_FILES = {
+    "index_option_50etf_min_qvix": "vix50.csv",
+    "index_option_300etf_min_qvix": "vix300.csv",
+    "index_option_500etf_min_qvix": "vix500.csv",
+    "index_option_100etf_min_qvix": "vix100.csv",
+    "index_option_50index_min_qvix": "vix50index.csv",
+    "index_option_300index_min_qvix": "vixindex.csv",
+    "index_option_1000index_min_qvix": "vixindex1000.csv",
+    "index_option_cyb_min_qvix": "vixcyb.csv",
+    "index_option_kcb_min_qvix": "vixkcb.csv",
+}
+
+
+def fetch_qvix_min(func_name: str) -> pd.DataFrame:
+    """optbbs 分时波指统一取数：9 张表共用同一冻结/日期/时刻/结构判定。"""
+    fname = _QVIX_MIN_FILES[func_name]
+    url = f"http://1.optbbs.com/d/csv/d/{fname}"
+    r = requests.get(url, timeout=ALT_HTTP_TIMEOUT)
     r.raise_for_status()
-    return evaluate_vix100(r.headers, r.content)
+    return evaluate_vix100(r.headers, r.content, label=fname)
+
+
+def fetch_index_option_100etf_min_qvix() -> pd.DataFrame:
+    """兼容入口：qvix_100etf_min（vix100.csv）。"""
+    return fetch_qvix_min("index_option_100etf_min_qvix")
 
 
 # ============================================================
-# 五、分派表（仅登记本单两张表；其余一律 None）
+# 五、分派表（ebs_lg + 9 张 qvix 分时表；其余一律 None）
 # ============================================================
 _OVERRIDES = {
     "stock_ebs_lg": fetch_stock_ebs_lg,
     "index_option_100etf_min_qvix": fetch_index_option_100etf_min_qvix,
+    **{
+        func: partial(fetch_qvix_min, func)
+        for func in _QVIX_MIN_FILES
+        if func != "index_option_100etf_min_qvix"
+    },
 }

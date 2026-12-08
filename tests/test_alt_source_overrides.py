@@ -1,14 +1,21 @@
 # -*- coding: utf-8 -*-
-"""tests/test_alt_source_overrides.py — REQ-20261204-01 取数覆盖层（全离线）
+"""tests/test_alt_source_overrides.py — 取数覆盖层（全离线）
 
-覆盖（对应 03-路线图 §5 R1–R4）：
-  · 分派边界（R3）：仅登记两张表；未登记函数返回 None（回落 akshare）
-  · ebs_lg（R1）：peSpreadAverage 存在 / 删除（NaN + 告警一次）/ 近似改名 /
-    必需键缺失（可读 ValueError，不得裸 KeyError）；normalize 后行数 > 0
-  · qvix_100etf_min（R2）：冻结 → SOURCE_FROZEN；缺 Last-Modified → SOURCE_INCOMPLETE；
-    更新分支 → 239 行、9:30–15:00；末行未达 15:00 → SOURCE_INCOMPLETE；
-    `#NUM!`/空值清洗不得抛 TypeError
-  · 限流包装（R3）：SOURCE_FROZEN 经 AltRateLimiter.call 后错误文案以 SOURCE_FROZEN 开头
+覆盖：
+  · REQ-20261204-01（R1–R4）：
+    - 分派边界（R3）：未登记函数返回 None（回落 akshare）
+    - ebs_lg（R1）：peSpreadAverage 存在 / 删除（NaN + 告警一次）/ 近似改名 /
+      必需键缺失（可读 ValueError，不得裸 KeyError）；normalize 后行数 > 0
+    - qvix_100etf_min（R2）：冻结 → SOURCE_FROZEN；缺 Last-Modified →
+      SOURCE_INCOMPLETE；更新分支 → 239 行、9:30–15:00；末行未达 15:00 →
+      SOURCE_INCOMPLETE；`#NUM!`/空值清洗不得抛 TypeError
+    - 限流包装（R3）：SOURCE_FROZEN 经 AltRateLimiter.call 后错误文案以
+      SOURCE_FROZEN 开头
+  · REQ-20261207-02（范围 A）：9 张 qvix 分时表统一时刻门槛
+    - T1/T2/T5/T6 15:00 边界与真实盘前旧文件；T3 前一日日期分支；
+      T7 日历不可用 fail-closed
+    - 9/9 源文件映射与冻结分支
+    - 链路级：时刻门槛拒绝后 run_spec 不写库、不记断点
 
 全程离线：不触网、不写库、不读真实 parquet。
 """
@@ -19,7 +26,9 @@ from email.utils import format_datetime
 import pandas as pd
 import pytest
 
+import alt.backfill as backfill_mod
 import alt.sources as sources
+from alt.backfill import run_spec
 from alt.io import normalize
 from alt.rate import AltRateLimiter
 from alt.spec import get as get_spec
@@ -39,15 +48,15 @@ def _reset_warn_once():
 # R3：分派边界
 # ============================================================
 def test_dispatch_only_registered_tables():
-    assert set(sources._OVERRIDES) == {
-        "stock_ebs_lg",
-        "index_option_100etf_min_qvix",
-    }
+    qvix_funcs = set(sources._QVIX_MIN_FILES)
+    assert set(sources._OVERRIDES) == {"stock_ebs_lg"} | qvix_funcs
     assert sources.get_fetcher("stock_ebs_lg") is sources.fetch_stock_ebs_lg
     assert (
         sources.get_fetcher("index_option_100etf_min_qvix")
         is sources.fetch_index_option_100etf_min_qvix
     )
+    for func in qvix_funcs - {"index_option_100etf_min_qvix"}:
+        assert callable(sources.get_fetcher(func))
     # 未登记（其余表/未知函数）→ None，由 backfill 回落 akshare
     assert sources.get_fetcher("stock_buffett_index_lg") is None
     assert sources.get_fetcher("not_a_func") is None
@@ -222,4 +231,180 @@ def test_limiter_error_prefix_is_source_frozen(monkeypatch):
     assert res is None and ok is False
     assert err.startswith("SOURCE_FROZEN")
     assert lim.stats["fail"] == 1 and lim.stats["retries"] == 0  # 非瞬态，不重试
+
+
+# ============================================================
+# REQ-20261207-02：时刻门槛 / 日历 fail-closed / 9 表接线 / T-0 停写
+# ============================================================
+def test_vix_pre_close_same_day_is_incomplete():
+    """T1：同日 14:59:59（北京）+ 完整正文 → 时刻门槛拒绝。"""
+    lm = datetime(2026, 12, 4, 6, 59, 59, tzinfo=UTC)  # 北京 14:59:59
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.evaluate_vix100(
+            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
+        )
+    assert "早于 15:00" in str(ei.value)
+
+
+def test_vix_close_boundary_accepts_1500():
+    """T2：同日 15:00:00（北京）→ 通过。"""
+    lm = datetime(2026, 12, 4, 7, 0, 0, tzinfo=UTC)  # 北京 15:00:00
+    df = sources.evaluate_vix100(
+        _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
+    )
+    assert len(df) == 239
+
+
+def test_vix_previous_day_1500_is_date_branch():
+    """T3（05 P2-R2）：前一日 15:00（北京）→ 日期允许集分支拒绝。
+
+    日期不匹配时必须优先返回日期歧义文案，不得落成时刻门槛文案。
+    """
+    lm = datetime(2026, 12, 3, 7, 0, 0, tzinfo=UTC)  # 北京 2026-12-03 15:00
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.evaluate_vix100(
+            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
+        )
+    assert "不等于最近已收盘交易日" in str(ei.value)
+    assert "早于 15:00" not in str(ei.value)
+
+
+def test_vix_pre_open_real_gap_is_incomplete():
+    """T5：同日 09:00（北京）+ 完整正文 → 时刻门槛拒绝（本单真实缺口）。"""
+    lm = datetime(2026, 12, 4, 1, 0, 0, tzinfo=UTC)  # 北京 09:00
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.evaluate_vix100(
+            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
+        )
+    assert "早于 15:00" in str(ei.value)
+
+
+def test_vix_time_gate_precedes_structure_check():
+    """T6：14:59 + 非法正文 → 时刻门槛错误，证明先于结构校验。"""
+    lm = datetime(2026, 12, 4, 6, 59, 0, tzinfo=UTC)  # 北京 14:59
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.evaluate_vix100(
+            _headers(lm), b"bad", now=_NOW, allowed_dates={"20261204"}
+        )
+    assert "早于 15:00" in str(ei.value)
+    assert "行数异常" not in str(ei.value)
+
+
+def test_vix_calendar_unavailable_fail_closed(monkeypatch):
+    """T7：日历异常/空 → SOURCE_INCOMPLETE，不得退回 {today}。"""
+    import common.calendar as cal
+
+    lm = datetime(2026, 12, 4, 7, 5, tzinfo=UTC)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("no cal")
+
+    monkeypatch.setattr(cal, "recent_trade_dates", _boom)
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW)
+    assert "交易日历" in str(ei.value)
+
+    monkeypatch.setattr(cal, "recent_trade_dates", lambda *a, **k: [])
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei2:
+        sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW)
+    assert "交易日历" in str(ei2.value)
+
+
+def test_qvix_min_dispatch_covers_nine_tables():
+    assert len(sources._QVIX_MIN_FILES) == 9
+    for func in sources._QVIX_MIN_FILES:
+        assert callable(sources.get_fetcher(func))
+
+
+class _FakeQvixResp:
+    """假响应：只提供 fetch_qvix_min 需要的 headers/content/raise_for_status。"""
+
+    def __init__(self):
+        self.headers = {}
+        self.content = b""
+
+    def raise_for_status(self):
+        pass
+
+
+@pytest.mark.parametrize("func_name,fname", sorted(sources._QVIX_MIN_FILES.items()))
+def test_qvix_min_fetches_exact_source_file(monkeypatch, func_name, fname):
+    """9/9 映射：每个 akshare 函数只请求自己的 vix*.csv，且 label 透传正确。"""
+    seen = {}
+
+    def _fake_get(url, timeout=None):
+        seen["url"] = url
+        return _FakeQvixResp()
+
+    def _fake_eval(headers, content, now=None, allowed_dates=None, label="vix100.csv"):
+        seen["label"] = label
+        return pd.DataFrame({"time": [], "qvix": []})
+
+    monkeypatch.setattr(sources.requests, "get", _fake_get)
+    monkeypatch.setattr(sources, "evaluate_vix100", _fake_eval)
+
+    out = sources.fetch_qvix_min(func_name)
+    assert isinstance(out, pd.DataFrame)
+    assert seen["url"] == f"http://1.optbbs.com/d/csv/d/{fname}"
+    assert seen["label"] == fname
+
+
+@pytest.mark.parametrize("func_name,fname", sorted(sources._QVIX_MIN_FILES.items()))
+def test_qvix_min_frozen_branch_per_table(func_name, fname):
+    """9 张分时表共用冻结分支：源端 >3 天 → SOURCE_FROZEN，文案以文件名开头。"""
+    lm = datetime(2026, 11, 19, 7, 1, 16, tzinfo=UTC)
+    with pytest.raises(sources.SOURCE_FROZEN) as ei:
+        sources.evaluate_vix100(
+            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}, label=fname
+        )
+    assert str(ei.value).startswith(fname)
+
+
+def test_run_spec_time_gate_rejects_without_save_or_checkpoint(monkeypatch):
+    """P1-R1（02 P0-3/05）：时刻门槛拒绝经 run_spec 链路后不写库、不记断点。
+
+    取数函数走真实 `evaluate_vix100` 的 14:59:59 时刻门槛；
+    `save` / `ckpt.mark_done` 用探针替换，命中即证明存在副作用。
+    """
+    sp = get_spec("qvix_100etf_min")
+
+    def _fetch_at_time_gate():
+        lm = datetime(2026, 12, 4, 6, 59, 59, tzinfo=UTC)  # 北京 14:59:59
+        return sources.evaluate_vix100(
+            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
+        )
+
+    # 只替换本表的覆盖入口；不触网
+    monkeypatch.setitem(sources._OVERRIDES, sp.func, _fetch_at_time_gate)
+    # 纯快照守卫与本用例无关：放行并固定「当日」
+    monkeypatch.setattr(backfill_mod, "is_snapshot_safe_now", lambda *a, **k: (True, "", ""))
+    monkeypatch.setattr(backfill_mod, "latest_trade_date", lambda *a, **k: "20261204")
+
+    saved = []
+    monkeypatch.setattr(backfill_mod, "save", lambda *a, **k: saved.append((a, k)) or {})
+
+    class _SpyCkpt:
+        def __init__(self):
+            self.marked = []
+
+        def is_done(self, table, key="__all__"):
+            return False
+
+        def mark_done(self, table, key="__all__"):
+            self.marked.append((table, key))
+
+    ckpt = _SpyCkpt()
+    lim = AltRateLimiter(verbose=False, watchdog_timeout=5)
+    monkeypatch.setattr(lim, "wait", lambda url: 0.0)
+
+    res = run_spec(
+        sp, lim, ckpt, dry_run=False, force=False, verbose=False, target_date="20261204"
+    )
+
+    assert res["ok"] is False
+    assert res["errors"] and res["errors"][0].startswith("SOURCE_INCOMPLETE")
+    assert res["pending_dates"] == []
+    assert res["window_out"] is False
+    assert saved == [], "拒绝路径不得调用 save"
+    assert ckpt.marked == [], "拒绝路径不得记断点"
 
