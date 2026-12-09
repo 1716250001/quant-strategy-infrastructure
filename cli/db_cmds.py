@@ -389,7 +389,7 @@ def cmd_db_meta_close(args):
 
 
 def cmd_db_stale_fix(args):
-    """基金 source_empty 注册表对账（判定与 R17/R18 同源：check_fund_history）"""
+    """基金 source_empty / source_late_start 注册表对账（判定与 R17/R19/R20 同源）"""
     import json as _json
 
     from tools.research.fund_stale import apply_fix, detect
@@ -398,26 +398,38 @@ def cmd_db_stale_fix(args):
     apply = bool(args.apply) and not bool(getattr(args, "dry_run", False))
     det = detect()
     total = sum(len(x["stale"]) for x in det)
+    total_late = sum(len(x["stale_late"]) for x in det)
+    outliers = [
+        {"table": x["table"], **ev} for x in det for ev in x.get("evidence") or []
+    ]
 
-    receipt = {"dry_run": not apply, "total_stale": total, "detected": det}
+    receipt = {
+        "dry_run": not apply,
+        "total_stale": total,
+        "total_late": total_late,
+        "evidence_outliers": outliers,
+        "detected": det,
+    }
+    # REQ-20261208-01：--apply 恒调用，避免「无 stale 但存在反证」时永不修复
     if apply:
-        if total:
-            receipt.update(apply_fix(det, verbose=not as_json))
-        else:
-            receipt.update({"changed": False, "backup": None, "tables": {}})
+        receipt.update(apply_fix(det, verbose=not as_json))
 
     if as_json:
         print(_json.dumps(receipt, ensure_ascii=False, indent=1))
     else:
-        print(f"  {'表':12s} {'stale':>6s} {'stale_late':>10s}")
+        print(f"  {'表':12s} {'stale':>6s} {'stale_late':>10s} {'反证':>6s}")
         for x in det:
-            print(f"  {x['table']:12s} {len(x['stale']):6d} {len(x['stale_late']):10d}")
-        print(f"  合计 stale={total}")
-        if apply and total:
-            print("  ✓ 已清理（evidence/count 已同步）")
-        elif apply:
-            print("  ✓ 无 stale，未写入")
-        elif total:
+            print(
+                f"  {x['table']:12s} {len(x['stale']):6d} {len(x['stale_late']):10d} "
+                f"{len(x.get('evidence') or []):6d}"
+            )
+        print(f"  合计 stale={total} stale_late={total_late} 反证={len(outliers)}")
+        if apply:
+            if receipt.get("changed"):
+                print("  ✓ 已清理（evidence/count 已同步）")
+            else:
+                print("  ✓ 无变更，未写入")
+        elif total or total_late or outliers:
             print("  [DRY-RUN] 加 --apply 清理")
     return 0
 

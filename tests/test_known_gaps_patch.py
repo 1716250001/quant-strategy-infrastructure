@@ -107,7 +107,9 @@ def test_apply_backs_up_and_preserves_existing_fields(tmp_path):
     assert t["source_empty"] == ["159001.SZ"]
     assert t["source_empty_count"] == 1
     assert t["source_empty_ranges"] == [_range("159001.SZ", "20160101", "20160105", 3)]
-    assert t["source_empty_evidence"]["159001.SZ"]["probe_rows"] == 9
+    # 既有反证（probe_rows=9）被补丁 0 值覆盖（REQ-20261208-01 P1-1）
+    assert t["source_empty_evidence"]["159001.SZ"]["probe_rows"] == 0
+    assert t["source_empty_evidence"]["159001.SZ"]["probe_date"] == "20261122"
     assert t["source_empty_evidence"]["160422.SZ"]["probe_date"] == "20261029"
     assert t["source_empty_evidence"]["184688.SZ"]["probe_rows"] == 0
     assert "既有说明" in t["note"] and "补丁说明" in t["note"]
@@ -159,6 +161,25 @@ def test_unknown_table_rejected(tmp_path):
     patch = _patch_file(tmp_path, {"not_a_table": {"source_empty_ranges": []}})
     with pytest.raises(ValueError):
         run(patch, kg_path=str(kg), apply=False)
+
+
+def test_probe_rows_nonzero_rejected(tmp_path):
+    """source_empty_evidence 仅接受源端空证据（probe_rows 必须 == 0，REQ-20261208-01 P1-1）。"""
+    kg = tmp_path / "known_gaps.json"
+    _write_json(kg, {"_comment": "基线"})
+    before = kg.read_bytes()
+    patch = _patch_file(
+        tmp_path,
+        {
+            "fund_adj": {
+                "source_empty_evidence": {"159001.SZ": {"probe_rows": 9, "probe_date": "20261122"}}
+            }
+        },
+    )
+
+    with pytest.raises(ValueError, match="probe_rows"):
+        run(patch, kg_path=str(kg), apply=True)
+    assert kg.read_bytes() == before
 
 
 def test_real_gap_backfill_not_in_source_empty_ranges(tmp_path):

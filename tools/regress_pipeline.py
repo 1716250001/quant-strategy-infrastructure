@@ -195,16 +195,24 @@ SOURCE_EMPTY_FLOOR = {
     #   stk_holdertrade 611→310（清 214）｜share_float 352→347（清 5）
     #   均因本轮补数把源端有数的码写进库，登记过期；备份见
     #   备份/归档文件/known-gaps-stale-clean-20261118-190329/
-    "fund_daily": 171,
-    "fund_nav": 59,
-    "fund_adj": 178,
-    "fund_share": 131,
+    # 2026-12-08 REQ-20261208-01 下调（用户批准原文「批准下调」）：
+    #   fund 四表按当日干跑 S 桶实测下调（清登记 28/8/28/27）：
+    #   fund_daily 171→148 / fund_nav 59→56 / fund_adj 178→155 / fund_share 131→107。
+    #   依据：备份 备份/归档文件/bak-20261208-pre-stale-fix（sha256 259f63ce…5ec92）；
+    #   后续只增不减。
+    # 2026-12-09 REQ-20261208-01 P0-6（用户批准原文「路径 A：本单扩展（推荐）」）：
+    #   share_float 清 1 个 stale 登记（688635.SH 库内 9,575 行，ann_date 20261120），
+    #   347→346；后续只增不减。
+    "fund_daily": 148,
+    "fund_nav": 56,
+    "fund_adj": 155,
+    "fund_share": 107,
     "pledge_detail": 2327,
     "repurchase": 2228,
     "express": 1562,
     "pledge_stat": 1440,
     "stk_holdertrade": 310,
-    "share_float": 347,
+    "share_float": 346,
 }
 SOURCE_EMPTY_DATES_FLOOR = {
     # REQ-20261126-01 T12（2026-11-28）：fund_share 1998-03-30~2005-12-20

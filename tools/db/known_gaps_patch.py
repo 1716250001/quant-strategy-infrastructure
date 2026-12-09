@@ -13,7 +13,8 @@
         "real_gap_backfill": [{"code", "keys", "from", "to"}]}}}
 
 合并语义：已有表 dict 保留全部原字段；range 按 (code, from, to) 去重追加；
-evidence 逐码合并（既有 probe_rows ≥ 新值时不覆盖）；note 追加；真实缺口整体写入。
+evidence 逐码合并（补丁值必须 probe_rows==0；既有 0 值证据保留，既有反证以 0 覆盖）；
+note 追加；真实缺口整体写入。
 
 用法::
 
@@ -98,8 +99,9 @@ def validate_patch(patch):
             _require(isinstance(ev, dict), f"{table}.{code}.evidence 必须是对象")
             rows = ev.get("probe_rows")
             _require(
-                isinstance(rows, int) and not isinstance(rows, bool) and rows >= 0,
-                f"{table}.{code}.probe_rows 必须是非负整数，实际 {rows!r}",
+                isinstance(rows, int) and not isinstance(rows, bool) and rows == 0,
+                f"{table}.{code}.probe_rows 必须为 0"
+                f"（source_empty_evidence 仅接受源端空证据），实际 {rows!r}",
             )
         note = entry.get("note")
         _require(note is None or isinstance(note, str), f"{table}.note 必须是字符串")
@@ -134,10 +136,9 @@ def _merge_table(existing, entry):
     _require(isinstance(evidence, dict), "既有 source_empty_evidence 不是对象，拒绝合并")
     for code, ev in entry.get("source_empty_evidence", {}).items():
         old = evidence.get(code)
-        old_rows = old.get("probe_rows", -1) if isinstance(old, dict) else -1
-        if old_rows >= ev.get("probe_rows", 0):
-            continue
-        evidence[code] = dict(ev)
+        if isinstance(old, dict) and old.get("probe_rows", 0) == 0:
+            continue  # 既有 0 值证据保留（probe_date/probe_source 不回写）
+        evidence[code] = dict(ev)  # 新增条目 / 既有反证（probe_rows>0）→ 以补丁 0 值覆盖
     existing["source_empty_evidence"] = evidence
 
     note = entry.get("note")
