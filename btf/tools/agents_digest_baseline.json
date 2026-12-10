@@ -1,10 +1,21 @@
 {
   "schema": "agents-digest-baseline/v1",
   "target": "赤潮/AGENTS.md",
-  "frozen_at": "2026-11-21T12:02:00+08:00",
-  "reason": "初始冻结：赤潮 v7.8 单一规则源 AGENTS.md（REQ-20261121-01）",
-  "sha256": "sha256:52cf3305415d7c508d8545688fd9b6fcfbd64c503195d3bd4ccffce978490ddc",
-  "size_bytes": 87836,
-  "line_count": 522,
-  "previous": []
+  "frozen_at": "2026-12-06T20:57:44+08:00",
+  "reason": "2026-12-06 工具表调度口径校准：NewsHub 22:30 / WeeklyAudit Trae / PositionStop 迁 Trae / 报价 15:05 已注册",
+  "sha256": "sha256:80ae4615c76f6b605467703581282d9e7512b18ea7c6a3e09a0b4c449f3f3450",
+  "size_bytes": 100489,
+  "line_count": 587,
+  "previous": [
+    {
+      "sha256": "sha256:52cf3305415d7c508d8545688fd9b6fcfbd64c503195d3bd4ccffce978490ddc",
+      "frozen_at": "2026-11-21T12:02:00+08:00",
+      "reason": "初始冻结：赤潮 v7.8 单一规则源 AGENTS.md（REQ-20261121-01）"
+    },
+    {
+      "sha256": "sha256:a02c5a570d1ffbfe272420f9ccd1e10af4b387302f45ba3c0c59c149ee30cc75",
+      "frozen_at": "2026-12-06T20:06:57+08:00",
+      "reason": "2026-12-06 文档陈旧修复：AGENTS 40% 处补过渡期≤25%注释（P0-1 已裁，规则语义不变）"
+    }
+  ]
 }

@@ -1927,7 +1927,6 @@
       "158018.SZ",
       "158029.SZ",
       "158033.SZ",
-      "158060.SZ",
       "158070.SZ",
       "158075.SZ",
       "158077.SZ",
@@ -2127,11 +2126,6 @@
         "probe_rows": 0,
         "status": "nan",
         "probed_at": "2026-12-08"
-      },
-      "158060.SZ": {
-        "probe_rows": 0,
-        "probe_date": "2026-11-09",
-        "probe_source": "tushare fund_nav(ts_code=X)（reprobe_source_empty）"
       },
       "158070.SZ": {
         "probe_rows": 0,

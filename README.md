@@ -152,7 +152,7 @@ btf\
 | `D:\全量数据\market_data\` | ★ **主库**：全量市场数据（Tushare，Parquet 按年分区）—— **117 一级子目录**（wind_index 已迁入 wind_data）/ **7,762 parquet / 6.64 GB**（2026-11-20 实测） |
 | `D:\全量数据\alt_data\` | alt 备用库（akshare，含美股；**104 一级子目录 / 377 parquet / 0.21 GB**） |
 | `D:\全量数据\wind_data\` | ★ **第三库**（WIND-LIB，2026-10-22 新增）：Wind 指数日线 + SPX/TASI/IBOV 周线枚举快照 + 原始响应 JSON（**raw 不可重建**）—— **5 一级子目录 / 4,179 parquet / 整库 1.83 GB（7,762 文件）**；独立三库配置 `wind\config.py` 写权硬保护，零进入 `DAILY_UPDATE_GROUPS` |
-| `..\数据\` | **日报数据** `daily_data\`（JSON/CSV）+ `signals\` + 基金池 / 经理桥表 CSV（原 `wind指数库\` 已退役，raw/清单/logs 全迁入 wind_data） |
+| `..\数据\` | 活：`logs\`（主库日更 / 调度日志）+ `基金经理桥表_任期段.csv`（`manager_profile` 读取）；`daily_data\` / `signals\` 为保留骨架，历史产物已于 2026-12-02 归档至 `..\备份\_deleted-归档\20261202-数据区清理\` |
 | `..\回测产物\` | btf 回测 `runs\` + `v77-robustness\` + 收口/验收报告（M1–M3 / 场景 A·B） |
 | `..\文档\` | 事实类文档：`数据与工程\` / `策略体系\` / `市场研究\` / `舰队福利提取\` |
 | `..\备份\` | 冷备与归档（含 btf 跨版本源码冷备 `*-cold\`，最新 `20261026-0743-btf-5.0.0-cold`） |
