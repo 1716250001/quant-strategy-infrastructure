@@ -16,7 +16,8 @@ alt/sources.py — 表级取数覆盖（REQ-20261204-01）
 本模块只做**最小取数适配**（不升级 akshare/pandas、不改 site-packages）：
   1. 按 akshare 函数名分派（`get_fetcher`）；未登记的函数一律返回 None，
      由 `alt/backfill.py` 回落 `getattr(ak, ...)`，未登记的表零变化
-     （REQ-20261207-02 起扩为 9 张 qvix 分时表，见 `_QVIX_MIN_FILES`）；
+     （REQ-20261207-02 起扩为 9 张 qvix 分时表，见 `_QVIX_MIN_FILES`；
+      REQ-20261208-02 起扩为 9 张 qvix 日频表，见 `_QVIX_DAILY_FUNCS`）；
   2. 覆盖函数返回**与 akshare 同形**的 DataFrame，仍经 `limiter.call`
      执行（限流/异常分类不变），归一化与落盘复用既有路径；
   3. 源端冻结/不完整时抛可读异常（类名即错误前缀，见下）。
@@ -369,7 +370,100 @@ def fetch_index_option_100etf_min_qvix() -> pd.DataFrame:
 
 
 # ============================================================
-# 五、分派表（ebs_lg + 9 张 qvix 分时表；其余一律 None）
+# 五、qvix 日频表（optbbs k.csv 全量文件；REQ-20261208-02 起冻结预检）
+# ------------------------------------------------------------
+# akshare 的 `index_option_*_qvix` 内部读取 k.csv（87 列全量文件），但
+# `__get_optbbs_daily()` 只返回 DataFrame、不保留响应头，解析后无法判定冻结。
+# 故在此做 **HEAD 预检**：只取 Last-Modified 判冻结，解析仍交 akshare 负责；
+# 不复制 87 列切片、不设 15:00 时刻门槛、不做行数/日期允许集校验。
+# ============================================================
+QVIX_DAILY_URL = "http://1.optbbs.com/d/csv/d/k.csv"
+
+_QVIX_DAILY_FUNCS = (
+    "index_option_50etf_qvix",
+    "index_option_300etf_qvix",
+    "index_option_500etf_qvix",
+    "index_option_100etf_qvix",
+    "index_option_50index_qvix",
+    "index_option_300index_qvix",
+    "index_option_1000index_qvix",
+    "index_option_cyb_qvix",
+    "index_option_kcb_qvix",
+)
+
+# HEAD 预检结果进程级缓存：None=未预检；("ok"|"frozen"|"incomplete"|"unavailable", 文案)
+#   · 9 张日频表共用 1 次 HEAD（失败结果同样只取一次），不落盘、不跨进程；
+#   · 测试通过 reset_qvix_daily_head_cache() 复位。
+_qvix_daily_head_cache = None
+
+
+def reset_qvix_daily_head_cache():
+    """复位 k.csv HEAD 预检缓存（仅测试/诊断用；生产进程内不清）。"""
+    global _qvix_daily_head_cache
+    _qvix_daily_head_cache = None
+
+
+def _qvix_daily_head_verdict():
+    """k.csv HEAD 冻结预检（每进程只判定一次，含失败）。
+
+    正常：Last-Modified 可解析且距今 ≤ 3 自然日 → ok（照常调 akshare）；
+    冻结：可解析且 > 3 自然日 → frozen（SOURCE_FROZEN，不写库）；
+    证据缺失：200 但缺头/坏头 → incomplete（SOURCE_INCOMPLETE，保守不写库）；
+    预检不可用：连接/超时/非 2xx → unavailable（fail-open，由调用方提示）。
+    """
+    global _qvix_daily_head_cache
+    if _qvix_daily_head_cache is not None:
+        return _qvix_daily_head_cache
+
+    try:
+        r = requests.head(QVIX_DAILY_URL, timeout=ALT_HTTP_TIMEOUT, allow_redirects=True)
+        r.raise_for_status()
+    except requests.RequestException:
+        verdict = ("unavailable", "")
+    else:
+        lm = _parse_http_date(r.headers.get("Last-Modified"))
+        if lm is None:
+            verdict = (
+                "incomplete",
+                "k.csv 缺少 Last-Modified 响应头，无法判定源端是否冻结（保守不写库）",
+            )
+        else:
+            age_days = (datetime.now(UTC) - lm).total_seconds() / 86400.0
+            if age_days > _FROZEN_AGE_DAYS:
+                lm_bj = lm.astimezone(_TZ_CN)
+                verdict = (
+                    "frozen",
+                    f"k.csv 源端冻结：Last-Modified={lm_bj:%Y-%m-%d %H:%M}（北京时间，"
+                    f"距今 {age_days:.1f} 天 > {_FROZEN_AGE_DAYS:.0f} 天），"
+                    "不写入日频刷新批次；见 alt/spec.py known_stale",
+                )
+            else:
+                verdict = ("ok", "")
+    _qvix_daily_head_cache = verdict
+    return verdict
+
+
+def fetch_qvix_daily(func_name: str) -> pd.DataFrame:
+    """optbbs 日频波指取数：只做冻结预检，解析仍由 akshare 负责；不含时刻门槛。
+
+    冻结（k.csv Last-Modified > 3 自然日）→ SOURCE_FROZEN，不写库；
+    HEAD 200 但缺/坏 Last-Modified → SOURCE_INCOMPLETE，保守不写库；
+    HEAD 请求失败 → fail-open 继续调 akshare，打一次 [提示]（新鲜度自检兜底）。
+    """
+    kind, msg = _qvix_daily_head_verdict()
+    if kind == "frozen":
+        raise SOURCE_FROZEN(msg)
+    if kind == "incomplete":
+        raise SOURCE_INCOMPLETE(msg)
+    if kind == "unavailable":
+        _warn_once("[提示] k.csv Last-Modified 预检不可用（依赖新鲜度自检）")
+    import akshare as ak
+
+    return getattr(ak, func_name)()
+
+
+# ============================================================
+# 六、分派表（ebs_lg + 9 张 qvix 分时表 + 9 张 qvix 日频表；其余一律 None）
 # ============================================================
 _OVERRIDES = {
     "stock_ebs_lg": fetch_stock_ebs_lg,
@@ -379,4 +473,5 @@ _OVERRIDES = {
         for func in _QVIX_MIN_FILES
         if func != "index_option_100etf_min_qvix"
     },
+    **{func: partial(fetch_qvix_daily, func) for func in _QVIX_DAILY_FUNCS},
 }

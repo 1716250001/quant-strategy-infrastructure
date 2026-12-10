@@ -425,6 +425,10 @@ P1_QVIX = (
     #   → 同期 ETF 类（qvix_50etf 等 6 只）完全正常（0 零值、最新 14~36）
     #   处置：保留落盘（历史段仍可用），但在 note 中标注，
     #         且校验工具的「数值健全性」检测会每次报警。
+    # ⚠ REQ-20261208-02（2026-12-09）：源端 k.csv 自 2026-11-19 08:50（北京）冻结，
+    #   最后有效 20261118，20261119 为空桩；取数改由 alt/sources.py 做 HEAD 冻结
+    #   预检（>3 天抛 SOURCE_FROZEN），此处登记 known_stale 使新鲜度报「已登记停更」；
+    #   恢复日需清除本标记（清单见需求 03-路线图 §十 O-2）。
     [
         TableSpec(
             n,
@@ -442,6 +446,11 @@ P1_QVIX = (
                 "【⚠数值已损坏·最新为0，不可用于当期】"
                 if n in ("qvix_50index", "qvix_300index", "qvix_1000index")
                 else "（日频，可回补）"
+            ),
+            known_stale=(
+                "源端 k.csv 自 2026-11-19 08:50（北京）冻结（Last-Modified "
+                "2026-11-19 00:50 UTC）；库内最后有效 20261118；20261119 为空桩"
+                "（清理状态见回执）；恢复日需清除本标记"
             ),
         )
         for n, f, note in _QVIX_DAILY
@@ -477,7 +486,7 @@ P1_QVIX = (
                 else (
                     "源端 vix*.csv 同于 2026-11-19 15:00–15:01（北京）冻结"
                     "（2026-12-07 复核）；分时快照不可回补，20261119–20261207 为永久缺口"
-                    "（20261123 起为重复快照，待清理）"
+                    "（20261123 起为重复快照，已于 2026-12-08 清理）"
                 )
             ),
         )
@@ -583,6 +592,17 @@ KNOWN_ISSUES = [
         "impact": "20261118–20261207 为永久缺口（截至 2026-12-07）；"
         "库内止于 20261117，不可用于当期",
         "detect": "alt/sources.py 抛 SOURCE_FROZEN；spec.known_stale 使新鲜度报「已登记停更」",
+    },
+    {
+        "name": "qvix 日频 9 张（qvix_50etf / qvix_300etf / qvix_500etf / qvix_100etf / "
+        "qvix_50index / qvix_300index / qvix_1000index / qvix_cyb / qvix_kcb）",
+        "kind": "源端停更（k.csv 冻结）",
+        "detail": "k.csv 的 Last-Modified 停在 2026-11-19 00:50 UTC（北京 08:50）；"
+        "库内最后有效 20261118，20261119 为空桩（全 NaN，预检上线后清理）；"
+        "此前 step4 持续 added=0 但仍报 OK",
+        "impact": "冻结期不可用于当期（截至 2026-12-09，距今约 20 天）；历史段可用",
+        "detect": "alt/sources.py 抛 SOURCE_FROZEN（k.csv HEAD 预检）；"
+        "step4 失败明细逐表列示；spec.known_stale 使新鲜度报「已登记停更」",
     },
 ]
 
