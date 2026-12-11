@@ -185,6 +185,25 @@ class TableSpec:
     #   严禁按表名模糊匹配（"qfq_factor" in spec.name 等）——这正是本次回归的根因。
     strip_sentinel: bool = False
 
+    # ============================================================
+    # v1.3 重复日期治理新增字段（REQ-20261210-01；2026-12-11）
+    # ============================================================
+    # 批内去重保留方向（**只作用于 io.normalize 第 5 步**）。
+    #   "last"       = 现行为（源端重复行保留后行）；其余 93 张零变化
+    #   "info_first" = 价格四列（open/high/low/close 中实际存在的列）非空数
+    #                  多者优先、并列取首行；无价格列时回退 core_metric_cols，
+    #                  仍无则取首行。
+    # ⚠ 与跨批覆盖**语义不同**：跨批同日覆盖仍由
+    #   common.parquet_store.merge_append 的 keep="last" 决定（新批修正值必须生效），
+    #   编码不得把 dup_keep 传入 merge_append。
+    dup_keep: str = "last"
+    # open/high/low/close 全为空的行在落盘前丢弃（阻断源端空行回写、
+    # 阻断空行覆盖本地有值行）。
+    drop_empty_rows: bool = False
+    # 写入后重读目标文件并断言 subset 唯一（仅 single 布局、subset 为列表、
+    # 非 dry_run）；不唯一 → errors + ok=False → backfill 不 mark_done。
+    assert_unique_key: bool = False
+
     @property
     def inject_date(self) -> bool:
         """是否需要在落盘时注入日期列（按日型接口）"""
@@ -429,6 +448,23 @@ P1_QVIX = (
     #   最后有效 20261118，20261119 为空桩；取数改由 alt/sources.py 做 HEAD 冻结
     #   预检（>3 天抛 SOURCE_FROZEN），此处登记 known_stale 使新鲜度报「已登记停更」；
     #   恢复日需清除本标记（清单见需求 03-路线图 §十 O-2）。
+    # ⚠ REQ-20261210-01（2026-12-11）：9 张日频表历史存在 1–5 个重复 date
+    #   （20260914/20260922/20261019/20261023/20261102，共 30 个「表×日期」/60 行，
+    #   全部为值冲突）。三类根因（`subset="*"` 只是「允许同日两行共存」的使能条件）：
+    #     ① 源端 k.csv 自身同日两条、值不同（20261102，第二条实为 11-04 日线）；
+    #     ② 源端先空行、后补值（20261019 / 20261023，源端现仅一行）；
+    #     ③ 历史解析错位行（20260914 / 20260922：列错位、high<low、close 缺失）。
+    #   治理口径：
+    #     · subset="*" → ["date"]：判重键改为日期，同日不再追加第二行；
+    #     · dup_keep="info_first"：**批内**去重保留价格四列信息量较大的行，
+    #       并列取首行——禁止按「较新/mtime/行号靠后」判定（20261102 的反例：
+    #       行号靠后的那行实为 11-04 日线）；**跨批**覆盖仍由 merge_append 的
+    #       keep="last" 决定，二者语义不同、不可混用；
+    #     · drop_empty_rows=True：阻断源端 20261119 空桩回写、阻断空行覆盖有值行；
+    #     · assert_unique_key=True：写入后重读断言 date 唯一（主闸门）。
+    #   历史 30 条逐日裁定与删除回执见
+    #   docs/需求过程/20261210-qvix日频重复日期/03-路线图.md §3.7 与 M3 清理回执。
+    #   源端恢复日需清除 known_stale（OBS-20261210-01）。
     [
         TableSpec(
             n,
@@ -437,10 +473,13 @@ P1_QVIX = (
             "single",
             "date",
             src_date_col="date",
-            subset="*",
+            subset=["date"],
             mode="once",
             max_age_days=15,
             core_metric_cols=["close"],
+            dup_keep="info_first",
+            drop_empty_rows=True,
+            assert_unique_key=True,
             note=note
             + (
                 "【⚠数值已损坏·最新为0，不可用于当期】"
@@ -493,6 +532,10 @@ P1_QVIX = (
         for n, f, note in _QVIX_MIN
     ]
 )
+
+# 9 张 qvix 日频表名（**唯一清单**）：audit --dup-date 的默认范围与测试
+# 复用此处，禁止各自再写一份（REQ-20261210-01 §3.4）。
+QVIX_DAILY_NAMES = tuple(n for n, _, _ in _QVIX_DAILY)
 
 # ============================================================
 # P1 · 海外宏观（tushare 最大空白区）

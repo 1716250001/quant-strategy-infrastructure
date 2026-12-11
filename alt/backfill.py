@@ -330,6 +330,7 @@ def run_spec(
         "requests": 0,
         "rows": 0,
         "added": 0,
+        "changed": False,
         "ok": False,
         "skipped": False,
         "window_out": False,
@@ -420,6 +421,7 @@ def run_spec(
             res.update(
                 rows=st["rows"],
                 added=st["added"],
+                changed=st.get("changed", False),
                 warnings=res["warnings"] + st["warnings"],
                 errors=res["errors"] + st.get("errors", []),
             )
@@ -556,6 +558,7 @@ def run_spec(
     res.update(
         rows=st["rows"],
         added=st["added"],
+        changed=st.get("changed", False),
         ok=st["ok"],
         warnings=res["warnings"] + st["warnings"],
         errors=res["errors"] + st.get("errors", []),

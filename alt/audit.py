@@ -17,6 +17,8 @@ alt/audit.py — alt 库数据体检
        - 真重复：整行完全相同
      ⚠ 必须二分：单日多行是业务事实（多标的/多类别/多池），
         只按单列主键判重会产生大量假阳性。
+     ⚠ `--dupes` 对「同日不同值」是**盲区**（subset="*" 时跳过主键重复）；
+        qvix 日频 9 张改用 `--dup-date`（独立函数，按 date 判重，发现即 rc≠0）。
 
   3. **覆盖缺口**
        逐张 by_year 表：库内最新日期 → 目标日期之间缺哪些交易日。
@@ -34,6 +36,8 @@ alt/audit.py — alt 库数据体检
   python -m alt.audit                    # 全部检查
   python -m alt.audit --checkpoint       # 只查断点×落盘
   python -m alt.audit --dupes            # 只查重复
+  python -m alt.audit --dup-date         # 按日期查重复（qvix 日频 9 张；发现 rc=1）
+  python -m alt.audit --dup-date --only qvix_50etf --json
   python -m alt.audit --gaps             # 只查覆盖缺口
   python -m alt.audit --scale            # 只做规模统计
   python -m alt.audit --isolation        # 只做主库隔离校验
@@ -550,6 +554,88 @@ def check_dupes(only=None, verbose=True):
                 f"    [提示] {r['table']:<26} {r['n']:>7,} 行  主键重复 {r['pk_dup']:>5}  {r['note']}"
             )
     return rows
+
+
+# ============================================================
+# 2b. 按日期检测重复（qvix 日频 9 张；REQ-20261210-01 §3.4）
+# ============================================================
+def check_dup_date(only=None, verbose=True):
+    """按 date 列检测重复，逐日输出两行 O/H/L/C。
+
+    ⚠ 为什么必须独立成函数（不复用 check_dupes）：
+      9 张 qvix 日频表原 subset="*" 走**全列判重**，同日两行因全列不同而
+      不被 check_dupes 统计（实测 4 个重复日期仍报「干净」）——对「同日不同值」
+      是盲区。本函数只按 date 判重，是 --dupes 的补充，不改其既有二分语义。
+
+    范围：默认 = spec.QVIX_DAILY_NAMES（9 张，**禁止全库扫描**）；
+          only 指定时只查该表。
+    返回: findings 列表（每表×重复日期一条）；干净 = 空列表（且完全静默）。
+          发现重复由 main 返回 rc≠0。
+    """
+    if only:
+        if only not in sp_mod.BY_NAME:
+            print(f"[--dup-date] 未登记的表: {only}")
+            return []
+        names = [only]
+    else:
+        names = list(sp_mod.QVIX_DAILY_NAMES)
+
+    findings = []
+    checked = 0
+    for name in names:
+        if not _dir_files(name):
+            continue
+        sp = sp_mod.BY_NAME[name]
+        checked += 1
+        try:
+            df = _load(name, sp)
+        except Exception as e:
+            findings.append(
+                {"table": name, "date": "", "n": 0, "rows": [], "error": f"读取失败:{type(e).__name__}"}
+            )
+            continue
+        date_col = sp.date_col or "date"
+        if date_col not in df.columns:
+            findings.append(
+                {"table": name, "date": "", "n": 0, "rows": [], "error": f"缺少日期列 {date_col}"}
+            )
+            continue
+        mask = df.duplicated(subset=[date_col], keep=False)
+        if not mask.any():
+            continue
+        for d, grp in df[mask].groupby(date_col, sort=True):
+            rows = []
+            for _, r in grp.iterrows():
+                rows.append(
+                    {
+                        c: (None if pd.isna(r[c]) else float(r[c]))
+                        for c in ("open", "high", "low", "close")
+                        if c in df.columns
+                    }
+                )
+            findings.append({"table": name, "date": str(d), "n": len(grp), "rows": rows})
+
+    if verbose and findings:
+        print()
+        print("=" * 96)
+        print("【重复日期检测】按 date 判重（--dupes 对同日不同值是盲区，本检查专查此项）")
+        print("=" * 96)
+        bad_tables = {f["table"] for f in findings}
+        print(
+            f"  查表 {checked} 张 | 有重复 {len(bad_tables)} 张 | "
+            f"重复「表×日期」{len(findings)} 个"
+        )
+        for f in findings:
+            if f.get("error"):
+                print(f"    [异常] {f['table']:<24} {f['error']}")
+                continue
+            print(f"    [异常] {f['table']:<24} {f['date']}（{f['n']} 行）")
+            for r in f["rows"]:
+                print(
+                    f"        O={r.get('open')} H={r.get('high')} "
+                    f"L={r.get('low')} C={r.get('close')}"
+                )
+    return findings
 
 
 # ============================================================
@@ -1509,6 +1595,11 @@ def main(argv=None):
     ):
         ap.add_argument(flag, action="store_true", help=help_)
     ap.add_argument("--only", help="只查某张表（用于重复检测/清理）")
+    ap.add_argument(
+        "--dup-date",
+        action="store_true",
+        help="按日期检测重复（默认 qvix 日频 9 张；发现即 rc=1）",
+    )
     ap.add_argument("--snapshot", action="store_true", help="记录主库基线")
     ap.add_argument("--json", action="store_true", help="输出 JSON 摘要")
     ap.add_argument(
@@ -1546,6 +1637,12 @@ def main(argv=None):
     if a.report:
         gen_report(a.report if isinstance(a.report, str) else None)
         return 0
+
+    if a.dup_date:
+        findings = check_dup_date(only=a.only, verbose=not a.json)
+        if a.json:
+            print(json.dumps(findings, ensure_ascii=False, indent=1, default=str))
+        return 1 if findings else 0
 
     which = [
         k

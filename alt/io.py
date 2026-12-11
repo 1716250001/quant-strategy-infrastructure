@@ -50,6 +50,78 @@ def resolve_subset(df: pd.DataFrame, spec: TableSpec):
     return list(cols), None
 
 
+def _info_first_cols(df: pd.DataFrame, spec: TableSpec) -> list:
+    """info_first 的「信息量」列：价格四列 → 回退 core_metric_cols → 空。
+
+    D-1 细化（REQ-20261210-01 §3.2）：qvix 的 core_metric_cols 只有 close，
+    无法区分「两行 close 都有值、但一行缺 H/L」的情况，故优先用价格四列。
+    """
+    cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+    if cols:
+        return cols
+    return [c for c in (spec.core_metric_cols or []) if c in df.columns]
+
+
+def _fmt_dup_row(row: pd.Series, spec: TableSpec) -> str:
+    """被丢弃行的「日期 + O/H/L/C」文本（供 warnings 留痕）"""
+
+    def _v(col):
+        if col not in row.index:
+            return "—"
+        v = row[col]
+        try:
+            return "NaN" if pd.isna(v) else f"{float(v):g}"
+        except (TypeError, ValueError):
+            return str(v)
+
+    d = row[spec.date_col] if spec.date_col in row.index else "?"
+    return f"{d} O={_v('open')} H={_v('high')} L={_v('low')} C={_v('close')}"
+
+
+def _dedupe_info_first(df: pd.DataFrame, sub, spec: TableSpec):
+    """批内去重（spec.dup_keep="info_first"）：信息量多者优先，并列取首行。
+
+    规则（REQ-20261210-01 §3.2 / D-1）：
+      · 「信息量」= `open/high/low/close` 中**实际存在列**的非空个数；
+        四列都不存在时回退 core_metric_cols，仍无则视为并列（取首行）；
+      · 按信息量降序、**稳定**取首行（mergesort + 原行号次序，并列必然取首行）；
+      · 去重后**恢复原行序**（落盘顺序与源端一致，不受排序影响）。
+
+    返回: (去重后 DataFrame, 被丢弃行描述列表)
+    """
+    if not len(df):
+        return df, []
+    info_cols = _info_first_cols(df, spec)
+    if sub == "*" or not isinstance(sub, list):
+        keys = list(df.columns)  # 全列判重（与 resolve_subset 的 "*" 语义一致）
+    else:
+        keys = [c for c in sub if c in df.columns]
+        if len(keys) != len(sub):
+            keys = list(df.columns)  # 键列缺失 → 回退全列（同上）
+
+    tmp = df.copy()
+    tmp["__pos__"] = range(len(tmp))
+    tmp["__info__"] = tmp[info_cols].notna().sum(axis=1) if info_cols else 0
+    ordered = tmp.sort_values(["__info__", "__pos__"], ascending=[False, True], kind="mergesort")
+    keep_pos = ordered.drop_duplicates(subset=keys, keep="first")["__pos__"]
+    keep_set = set(keep_pos)
+    dropped = tmp[~tmp["__pos__"].isin(keep_set)]
+    out = tmp[tmp["__pos__"].isin(keep_set)].sort_values("__pos__")
+    lines = [_fmt_dup_row(row, spec) for _, row in dropped.iterrows()]
+    return out.drop(columns=["__pos__", "__info__"]).reset_index(drop=True), lines
+
+
+def _drop_all_empty_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """丢弃 open/high/low/close **全部为空**的行（spec.drop_empty_rows=True 时用）。
+
+    只按"实际存在的价格列"判定；四列都不存在时不丢任何行。
+    """
+    cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+    if not cols:
+        return df.reset_index(drop=True)
+    return df.dropna(subset=cols, how="all").reset_index(drop=True)
+
+
 def normalize(
     df: pd.DataFrame, spec: TableSpec, req_date: str | None = None, enum_value: str | None = None
 ):
@@ -146,17 +218,39 @@ def normalize(
     #    它管的是另一条路径（源端重复导致的 added<0 与首次写入自带重复）。
     #    merge_append 对"行数减少"仍保守不写盘（不做静默删行），
     #    故入库前自去重是本表唯一的防线，不得删除。
+    #
+    #    REQ-20261210-01（2026-12-11）：保留方向按 spec.dup_keep 分派——
+    #      · "last"（默认，其余 93 张）＝ 现行为，零变化；
+    #      · "info_first"（qvix 日频 9 张）＝ 价格四列非空数多者优先、并列取首行。
+    #        **禁止**按"较新/mtime/行号靠后"判定：20261102 两行中行号靠后的
+    #        那条实为 11-04 日线；本方向只作用于**批内**，跨批同日覆盖仍由
+    #        merge_append 的 keep="last" 决定（新批修正值必须生效）。
+    #    被丢弃行（日期 + O/H/L/C）写入 warnings，使 step4 日志可见。
     sub, _ = resolve_subset(out, spec)
     if len(out):
         before = len(out)
-        if sub == "*":
+        if spec.dup_keep == "info_first":
+            out, dropped = _dedupe_info_first(out, sub, spec)
+            for line in dropped[:20]:
+                warns.append(f"[批内去重] 丢弃 {line}")
+            if len(dropped) > 20:
+                warns.append(f"[批内去重] …其余 {len(dropped) - 20} 行同类丢弃（详见汇总计数）")
+        elif sub == "*":
             out = out.drop_duplicates(keep="last")
         else:
             cols = [c for c in sub if c in out.columns]
             if len(cols) == len(sub):
                 out = out.drop_duplicates(subset=cols, keep="last")
         if len(out) < before:
-            warns.append(f"本批数据去重：{before} → {len(out)} 行（源端重复行，已按 {sub} 去重）")
+            if spec.dup_keep == "info_first":
+                warns.append(
+                    f"本批数据去重：{before} → {len(out)} 行"
+                    f"（源端重复行，已按 {sub} 判重 + info_first 保留信息量大者）"
+                )
+            else:
+                warns.append(
+                    f"本批数据去重：{before} → {len(out)} 行（源端重复行，已按 {sub} 去重）"
+                )
 
     # 6) 哨兵行剔除 + 升序归一化（spec 级开关，严禁按表名模糊匹配）
     #    源为日期降序 + 哨兵行（港股 1900-01-01 / 美股 1970-01-01）在尾。
@@ -267,16 +361,60 @@ def qc_price_warnings(df: pd.DataFrame, spec) -> list:
 
 
 def qc_added_warning(result: dict, spec) -> None:
-    """D2：added<=0 留痕（不阻断）。"""
+    """D2：added<=0 留痕（不阻断）。
+
+    REQ-20261210-01：区分「值修正已落盘（changed=True, added=0）」与「本批无变更」——
+    改判重键后同日值修正不会再让行数增长，原文案会把修正误报成「冻结」。
+    """
     if result.get("dry_run"):
         return
     if result.get("added", 0) <= 0:
-        msg = (
-            f"[QC] {spec.name} added={result.get('added', 0)} "
-            f"（本批无新增/无变更；若持续为 0 该表可能已静默冻结）"
-        )
+        if result.get("changed"):
+            msg = f"[QC] {spec.name} added=0 但值修正已落盘（行数未增，changed=True）"
+        else:
+            msg = (
+                f"[QC] {spec.name} added={result.get('added', 0)} "
+                f"（本批无新增/无变更；若持续为 0 该表可能已静默冻结）"
+            )
         result.setdefault("warnings", []).append(msg)
         print(msg)
+
+
+def _assert_unique_key(target: str, subset: list, result: dict) -> None:
+    """写入后重读目标文件，断言 subset 唯一（REQ-20261210-01 §3.4 主闸门）。
+
+    不唯一 → errors + ok=False（backfill 不 mark_done、step4 逐表 FAIL 可见）；
+    唯一 → 静默（零输出）。
+    """
+    try:
+        chk = pd.read_parquet(target)
+    except Exception as exc:
+        result["errors"].append(
+            f"写入后复读失败（无法断言 {'/'.join(subset)} 唯一）：{type(exc).__name__}: {exc}"
+        )
+        result["ok"] = False
+        return
+    cols = [c for c in subset if c in chk.columns]
+    if len(cols) != len(subset):
+        result["errors"].append(
+            f"写入后复读缺少判重键 {subset}（实际列: {list(chk.columns)[:12]}） → 无法断言唯一"
+        )
+        result["ok"] = False
+        return
+    dup = chk[chk.duplicated(subset=cols, keep=False)]
+    if not len(dup):
+        return
+    counts = dup.groupby(cols, dropna=False).size().sort_values(ascending=False)
+    parts = []
+    for k, n in counts.head(5).items():
+        key_vals = k if isinstance(k, tuple) else (k,)
+        parts.append(f"{'/'.join(str(x) for x in key_vals)}（{int(n)} 行）")
+    more = f" 等 {len(counts)} 个键" if len(counts) > 5 else ""
+    result["errors"].append(
+        f"同日重复 {len(dup)} 行：{'、'.join(parts)}{more}"
+        f"（写入后按 {'/'.join(cols)} 断言唯一失败 → 请检查批内去重与源端重复）"
+    )
+    result["ok"] = False
 
 
 def save(
@@ -305,6 +443,7 @@ def save(
         "ok": False,
         "rows": 0,
         "added": 0,
+        "changed": False,
         "path": "",
         "errors": [],
         "warnings": [],
@@ -338,6 +477,25 @@ def save(
     if warn:
         result["warnings"].append(warn)
 
+    # ── P0-5 空行治理（仅 spec.drop_empty_rows=True；REQ-20261210-01 §3.5）──
+    #    open/high/low/close 全为空的行在落盘前丢弃：
+    #    ① 阻断源端空桩（如 k.csv 2026/11/19 全空行）在恢复日被回写；
+    #    ② 阻断空行覆盖本地有值行（改键后 merge_append 以新行覆盖同日旧行）。
+    #    整批全空 → 不写盘、不进 QC 告警（是源端空批，不是冻结）。
+    if spec.drop_empty_rows:
+        _n_all = len(df)
+        df = _drop_all_empty_rows(df)
+        _n_empty = _n_all - len(df)
+        if _n_empty:
+            result["warnings"].append(
+                f"丢弃 {_n_empty} 行全空行（open/high/low/close 全为空，未落盘）"
+            )
+        if len(df) == 0:
+            result.update(ok=True, rows=0, added=0, changed=False)
+            result["warnings"].append("本批全部为空行，未写入")
+            return result
+        result["rows"] = len(df)
+
     # 无日期表：强制走 single 布局，直接合并写回
     if not spec.has_date:
         target = table_path(spec, dest_dir=dest_dir)
@@ -349,7 +507,7 @@ def save(
         assert_writable(target)
         ensure_dir(os.path.dirname(target))
         _changed, added = merge_append(target, df, subset=subset)
-        result.update(ok=True, added=added)
+        result.update(ok=True, added=added, changed=_changed)
         qc_added_warning(result, spec)
         return result
 
@@ -395,7 +553,11 @@ def save(
     ensure_dir(os.path.dirname(target))
     sort_by = spec.date_col if spec.date_col in df.columns else None
     _changed, added = merge_append(target, df, subset=subset, sort_by=sort_by)
-    result.update(ok=True, added=added)
+    result.update(ok=True, added=added, changed=_changed)
+    # ── 后置唯一性断言（主闸门；仅显式声明且 subset 为列表的表）──
+    #    9 张 qvix 日频：写入后重读，同日重复 → ok=False（backfill 不 mark_done）。
+    if spec.assert_unique_key and isinstance(subset, list):
+        _assert_unique_key(target, subset, result)
     qc_added_warning(result, spec)
     return result
 
