@@ -309,6 +309,7 @@ class TestCtxApiBoundary:
         "end",
         "submit_target",
         "submit_order",
+        "valuation_history",  # REQ-20261211-01：只读指数估值访问器
     }
 
     def test_public_api_whitelist(self):

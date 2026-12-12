@@ -7,6 +7,15 @@
 
 ### 新增（Added）
 
+- **REQ-20261211-01 btf 策略层只读估值访问器**：`ctx.valuation_history(symbol, end,
+  n_bars, field="pb")` 读指数 EOD 估值 `index_dailybasic`——字段白名单
+  `pb/pe_ttm/pe`（非白名单 `ValueError`）、返回 `float | None`（缺失行保留行位）、
+  `_guard_end` 与 `history` 单点共用（`end>now` 拒 / `on_open` 当日拒 /
+  `on_close` 当日可读）；**区间上界** `end > run.end` 一律拒（含 `init(ctx)` 期
+  `now=None` 的前视口，R1-1）；新增 `btf/data/valuation.py::IndexValuationLoader`
+  （**下界跨 `run.period.start`**、按 `(symbol, field)` 全历史缓存、缺列 fail-loud）；
+  `Engine`/`runtime._run_engine` 注入 loader（未注入 ⇒ `RuntimeError`）。
+  版本不 bump（发版另定）。
 - **REQ-20261121-06 全量审查修复（btf 侧）**：`meta` 指纹去 `mtime_ns` 并输出
   `fingerprint_version=2`；`schemas`/`btf_datasets` 随 wheel；缓存键含文件版本与
   `db_version` 戳；`gate.py` 全仓双 BOM 门禁；14/21/17/37/8 计数守卫；

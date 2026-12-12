@@ -37,6 +37,7 @@ from btf.config.paths import RUNS_DIR
 from btf.config.validation import ConfigError
 from btf.data.coverage import check_coverage, check_etf_adjust_coverage
 from btf.data.memory import MemoryFeed  # noqa: F401  # 类型注记
+from btf.data.valuation import IndexValuationLoader
 from btf.domain.contracts import CONTRACT_VERSION
 from btf.domain.orders import Fee, Fill, OrderSide
 from btf.domain.types import (
@@ -813,6 +814,11 @@ class BTFRuntime:
         # 损失 48.3% 标的（P0-NEW-4，已修：`_resolve_all_universe` 期间并集）。
         # 现状口径：截面恒 = 装配期宇宙（静态），跨期新增由装配期披露。
         cross = sorted(self.instruments) if self.instruments else None
+        # **REQ-20261211-01**：策略层估值访问器的装载器——**run 级单例**（按
+        # `(symbol, field)` 缓存全历史；ctx 每 bar 重建，缓存放 ctx 会逐日重读
+        # 23 个年文件）。构造零 IO：真实读盘只在策略调用
+        # `ctx.valuation_history` 时发生（未使用的策略/配置零开销）。
+        valuation_loader = IndexValuationLoader(root=getattr(self.feed, "root", None))
         engine = Engine(
             self.feed,
             self.strategy,
@@ -833,6 +839,7 @@ class BTFRuntime:
             # 缺省 `adjusted`＝喂给策略的 bar 走 qfq（ref＝区间起点）——
             # 记账侧恒名义价（ADR-6 不动）；`nominal` 供对照与回归比对。
             price_view=str(run_cfg.get("price_view") or "adjusted"),
+            valuation_loader=valuation_loader,
         )
         return engine.run()
 

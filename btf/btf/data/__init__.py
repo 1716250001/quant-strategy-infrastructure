@@ -16,6 +16,7 @@
     adjust           AdjustService（hfq/qfq——仅研究侧指标与展示，不进引擎记账，ADR-6）
     index_series     指数收盘序列（基准取数，缺日 fail-closed）
     index_universe   index_weight 月末快照复算 PIT 指数成分宇宙
+    valuation        指数估值全历史装载（index_dailybasic 只读；ctx.valuation_history 数据口）
     corp_action_probe 公司行动离线清单探针（配股/缩股；corp_actions.json）
     etf_corp_actions  ETF/LOF 分红/折算事件（ADR-20）
     —— 治理 ——

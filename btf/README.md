@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1344 项（l1–l5 + smoke 五层）
+├─ tests/            1360 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -138,3 +138,31 @@ run:
    改为「**仅 `S` 且 `suspend_timing` 为空**」——`R`（复牌）与盘中停牌不再判为
    不可交易（19 号 §172）。同日同配置若曾因此被拒单/剔除，改后可能成交/入选；
    **请勿跨 7.0.0 边界直接比较收益、回撤或持仓相关数字**。
+
+---
+
+## 9. 指数估值访问器（策略层只读）
+
+`ctx.valuation_history(symbol, end, n_bars, field="pb")`（REQ-20261211-01）返回
+截至 `end`（含）最近 `n_bars` 个估值点，升序 `list[tuple[TradingDate, float | None]]`。
+
+- **数据源与字段**：`index_dailybasic`（指数 EOD 估值）。v1 白名单
+  **`pb / pe_ttm / pe`**（无量纲）；非白名单 `field` ⇒ `ValueError`（不静默回退）。
+  `total_mv / float_mv` 本版不开放（跨表单位一致性另案）。
+  单位口径：白名单三列均无量纲，无 `tables_meta` 换算。
+- **PIT**：`end > 当日` 任何阶段拒；`on_open` 且 `end == 当日` 拒；`on_close` 且
+  `end == 当日` **可读**（EOD 数据，与 `history` 同一单点守卫）。
+  **不建模发布时滞**：T 日估值在 `on_close` 即视为已发布。
+- **区间上界**：`end > run.end` 一律拒——**含 `init(ctx)` 期**（此时 `now=None`，
+  PIT 守卫不拦，靠该上界封堵「读到回测终点之后真实未来估值」的口子）；
+  `end == run.end` 合法（区间内预计算）。
+- **下界跨 `run.period.start`**：装载器一次读全表可用年份（表覆盖起点 20040102），
+  本方法只按 `end` 截断——回溯窗口（如 W=2500 / lookback 2500）属研究口径，
+  **不得**靠提前 `run.period.start` 实现（那会污染绩效区间）。
+- **缺失语义**：无该 symbol/无行 ⇒ `[]`；某行值缺失 ⇒ `(date, None)` **保留行位**
+  （不填 0/前值、不剔除 0/负值——有效样本规则由策略按预注册口径处理）；
+  `n_bars <= 0` ⇒ `[]`。
+- **注入与缓存**：`runtime` 每次 run 构造一个 `IndexValuationLoader`
+  （`btf/data/valuation.py`；按 `(symbol, field)` 缓存全历史，二次调用零 IO）；
+  直接构造 `Engine`/`StrategyContext` 未注入 loader 时调用 ⇒ `RuntimeError`
+  （不返回 `[]` 冒充「无数据」）。表未登记/年文件缺列/重复 `trade_date` ⇒ 抛错。
