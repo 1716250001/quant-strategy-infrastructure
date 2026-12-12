@@ -7,6 +7,17 @@
 
 ### 新增（Added）
 
+- **REQ-20261212-01 btf 策略层指数权重注入**：`universe.source=index` 时
+  `IndexUniverseProvider` 由 3 列改读 4 列（`+weight`）并新增 `monthly_weights()`
+  ——逐月 `{YYYYMM: {ts_code: w/Σw}}`（同快照过滤 `null`/`≤0` 后归一、代码升序
+  累加；`weight` 单位为百分数、`raw_sum` 只披露不与 100 硬比）；键存在 ⇔ 该月
+  chosen 快照存在且有效权重 ≥1 条（首月无键＝PIT 正确行为，缺失月不填 `{}`、
+  不前向填充）；同主键多行 ⇒ fail-loud；镜像缺 `weight` 列 ⇒ 明确 `RuntimeError`。
+  名单与权重**同一次读盘**成对产出；装配逐月 7 字段披露
+  （`month/snapshot/rows/valid_rows/raw_sum/codes_rows/dropped`）＋汇总一条。
+  `UniverseResolver.monthly_weights` 只读属性（`resolve()` 二元组契约不变）；
+  `BTFRuntime.index_universe_weights` 仅签名声明时注入（与 `index_universe` 成对，
+  `explicit`/`all` 下不注入，策略须给 `None` 默认值）。版本不 bump（发版另定）。
 - **REQ-20261211-01 btf 策略层只读估值访问器**：`ctx.valuation_history(symbol, end,
   n_bars, field="pb")` 读指数 EOD 估值 `index_dailybasic`——字段白名单
   `pb/pe_ttm/pe`（非白名单 `ValueError`）、返回 `float | None`（缺失行保留行位）、

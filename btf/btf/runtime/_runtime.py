@@ -176,6 +176,11 @@ class BTFRuntime:
         self.risk_manager: RuleChainManager | None = None
         self.rules_provider: Any = None
         self.instruments: dict[str, Instrument] = {}
+        #: 逐月指数权重（REQ-20261212-01）：`{YYYYMM: {code: w/Σw}}`；仅
+        #: `source=index` 时非 None（无有效权重 ⇒ `{}`）。**必须在 `__init__`
+        #: 初始化**——两个直接构造 runtime 的单测（`test_load_conflict_mm2` /
+        #: `test_strategy_paths`）不走 `build()`，只置 `index_universe=None`。
+        self.index_universe_weights: dict[str, dict[str, float]] | None = None
         self.last_run_id: str | None = None  # 最近一次落盘 run（M2 5.5）
         # 披露与守卫状态（19 号审查：P1-11 覆盖度 / P1-6 成本 / P0-3 风控）
         self.coverage: Any = None
@@ -323,6 +328,7 @@ class BTFRuntime:
         if isinstance(cfg.get("rules"), dict):
             self.rules_provider = self._build_rules_provider(cfg["rules"])
         self.index_universe: dict[str, list[str]] | None = None  # V5-4
+        self.index_universe_weights: dict[str, dict[str, float]] | None = None  # REQ-20261212-01
         self.instruments = self._resolve_instruments(
             run_cfg.get("universe") or {}, _ymd(period["start"]), _ymd(period["end"])
         )
@@ -475,13 +481,15 @@ class BTFRuntime:
         """宇宙解析（explicit / all / index——v0.5 V5-4 指数成分）。
 
         R4 拆分：三种口径与两条回退/披露路径已下沉到 `UniverseResolver`；
-        本方法只做**委托 + 回写** `index_universe`（月度 PIT 映射）。
+        本方法只做**委托 + 回写** `index_universe`（月度 PIT 映射）与
+        `index_universe_weights`（逐月权重；REQ-20261212-01，经 resolver
+        只读属性取——`resolve()` 二元组契约不变）。
         """
-        instruments, monthly = UniverseResolver(self.feed, notes=self.assembly_notes).resolve(
-            universe_cfg, start, end
-        )
+        resolver = UniverseResolver(self.feed, notes=self.assembly_notes)
+        instruments, monthly = resolver.resolve(universe_cfg, start, end)
         if monthly is not None:
             self.index_universe = monthly
+            self.index_universe_weights = resolver.monthly_weights
         return instruments
 
     def _load_strategy(self, run_cfg: Mapping[str, Any]) -> StrategyBase:
@@ -537,6 +545,11 @@ class BTFRuntime:
         # 指数成分宇宙（v0.5 V5-4）：策略声明 index_universe → 注入月度映射
         if self.index_universe is not None and "index_universe" in signature:
             params["index_universe"] = self.index_universe
+        # 逐月指数权重（REQ-20261212-01）：与 index_universe **成对注入**——
+        # 仅在非 None（source=index）且签名声明时注入；explicit/all 下不注入
+        # （策略须给 `None` 默认值，否则 TypeError）。
+        if self.index_universe_weights is not None and "index_universe_weights" in signature:
+            params["index_universe_weights"] = self.index_universe_weights
         # LIQ 序列预计算（19 号报告 P0-1/§9.2）：策略声明 liq_series → 注入
         # 区间序列（阈值取 RulesProvider「L0_LIQ」，与策略消费同源）
         if "liq_series" in signature and self.rules_provider is not None and "run" in self.config:

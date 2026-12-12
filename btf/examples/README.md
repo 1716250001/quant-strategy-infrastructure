@@ -65,8 +65,9 @@ bt verify --run <run_id>        # R1 摘要一致性（含基准项）
 
 - 策略构造参数经 `inspect.signature` 精确匹配注入；**规则参数字面量不得写入
   YAML**（规则经 `rules` 注入——单一真源 H2）。
-- 策略声明 `rules` / `liq_series` / `index_universe` 形参时，装配期自动注入
-  规则源 / LIQ 预计算序列 / 月度成分映射。
+- 策略声明 `rules` / `liq_series` / `index_universe` / `index_universe_weights`
+  形参时，装配期自动注入规则源 / LIQ 预计算序列 / 月度成分映射 / 逐月指数权重
+  （权重仅 `universe.source=index` 时注入，策略须给 `None` 默认值）。
 - 配置 `report.benchmark` 时：装配期即校验（形制 + 区间覆盖，避免长区间白跑），
   基准号形如 `000300.SH`。
 - 产物默认落 `代码\\回测产物\\runs\\`（`paths.py`），不污染 btf 树。

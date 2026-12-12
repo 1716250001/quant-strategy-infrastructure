@@ -8,6 +8,8 @@
 
 对外契约：`resolve()` 返回 `(instruments, monthly_index_universe | None)`——
 第二项仅 `source=index` 时不为 None（由调用方决定是否回写到门面状态）。
+逐月权重（REQ-20261212-01）经只读属性 `monthly_weights` 暴露，**不改**
+`resolve()` 二元组契约（调用面零改动）。
 """
 
 from __future__ import annotations
@@ -46,6 +48,10 @@ class UniverseResolver:
         """
         self.feed = feed
         self.notes: MutableSequence[str] = notes if notes is not None else []
+        #: 逐月指数权重（REQ-20261212-01）：`{YYYYMM: {code: w/Σw}}`；仅
+        #: `source=index` 时回填（无有效权重 ⇒ `{}`；explicit/all ⇒ `None`）。
+        #: 与 `index_universe` **同源同快照**（provider 同一次读盘成对产出）。
+        self.monthly_weights: dict[str, dict[str, float]] | None = None
 
     # ── 入口 ──
     def resolve(
@@ -201,6 +207,9 @@ class UniverseResolver:
 
         引擎宇宙为静态身份 ⇒ instruments = 各月成分**并集**；逐月切换由策略
         消费（构造签名含 `index_universe` 参数者自动注入月度映射）。
+
+        REQ-20261212-01：同一次读盘产出逐月权重并回填 `self.monthly_weights`
+        （`resolve()` 契约**不变**，仍为二元组）；逐月披露 7 字段 + 汇总一条。
         """
         from btf.data.index_universe import (
             IndexUniverseProvider,
@@ -227,6 +236,27 @@ class UniverseResolver:
                 ]
             )
         codes = provider.union_codes(index_code, start.to_ymd(), end_ymd)
+        # REQ-20261212-01：月度权重与名单**同一 provider 同一次读盘**（不二次
+        # I/O）——保证权重与成分来自同一 chosen 快照，避免名单/权重错配。
+        weights, weight_meta = provider.monthly_weights(index_code, start.to_ymd(), end_ymd)
+        self.monthly_weights = weights
+        for row in weight_meta:
+            note = (
+                f"index_weight {index_code} {row['month']}: snapshot={row['snapshot']} "
+                f"rows={row['rows']} valid_rows={row['valid_rows']} "
+                f"raw_sum={float(row['raw_sum']):.6f} codes_rows={row['codes_rows']} "
+                f"dropped={row['dropped']}"
+            )
+            self.notes.append(note)
+            logger.info("%s", note)
+        keys = sorted(weights)
+        summary = (
+            f"指数权重注入：{index_code} {len(keys)}/{len(weight_meta)} 个月键"
+            f"（首 {keys[0] if keys else '-'} 末 {keys[-1] if keys else '-'}；"
+            f"无键月 {len(weight_meta) - len(keys)} 个）"
+        )
+        self.notes.append(summary)
+        logger.info("%s", summary)
         as_of = parse_trading_date(universe_cfg.get("as_of") or end_ymd)
         pool = {i.symbol: i for i in self.feed.universe(as_of)}
         out: dict[str, Instrument] = {}

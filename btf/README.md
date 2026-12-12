@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1360 项（l1–l5 + smoke 五层）
+├─ tests/            1375 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -166,3 +166,41 @@ run:
   （`btf/data/valuation.py`；按 `(symbol, field)` 缓存全历史，二次调用零 IO）；
   直接构造 `Engine`/`StrategyContext` 未注入 loader 时调用 ⇒ `RuntimeError`
   （不返回 `[]` 冒充「无数据」）。表未登记/年文件缺列/重复 `trade_date` ⇒ 抛错。
+
+---
+
+## 10. 指数权重注入（策略层只读）
+
+`run.universe.source=index` 时，装配期除月度成分映射（`index_universe`）外，
+还产出**逐月权重**并经构造注入（REQ-20261212-01）：
+
+```python
+class ReplicateWeighted(StrategyBase):
+    def __init__(self, index_universe_weights: dict[str, dict[str, float]] | None = None):
+        self.weights = index_universe_weights or {}  # 必须给 None 默认值
+```
+
+- **类型与键**：`dict[str, dict[str, float]]`——外层键 `YYYYMM`，内层
+  `{ts_code: w/Σw}`。
+- **归一化与单位**：同一快照内过滤 `null` 与 `≤0` 后 `wᵢ/Σw`（代码升序累加，
+  浮点确定性），每键 `|Σ-1| ≤ 1e-9`。`index_weight.weight` 单位为**百分数**
+  （快照原始和≈100，如 `000300.SH@20160129` Σ=100.002）——归一化对单位不敏感；
+  原始和只作披露（`raw_sum`），**不**与 100 硬比。
+- **PIT**：与该月成分**同一 chosen 快照**（快照日 < 当月 1 日的最新一份）；
+  名单与权重同一次读盘成对产出，不会错配。
+- **缺失与键语义**：某月有键 ⇔ 该月 chosen 快照存在且有效权重 ≥1 条。首月早于
+  首份快照（如 `201601`）**无键**——这是 PIT 正确行为，不是数据缺失；中间月无
+  当月快照时**键仍存在**（指向更早快照，`snapshot=` 可查）；缺失月**不填 `{}`、
+  不前向填充**。
+- **注入条件**：仅 `source=index` 且策略构造签名声明 `index_universe_weights`
+  时注入；`explicit` / `all` 下不注入 ⇒ 策略**必须给 `None` 默认值**，否则
+  `TypeError`。
+- **装配披露**：逐月一条
+  `index_weight <code> <YYYYMM>: snapshot=… rows=… valid_rows=… raw_sum=… codes_rows=… dropped=…`
+  ＋ 汇总一条（`指数权重注入：… n/m 个月键…`）；研究侧据此判「权重覆盖」。
+- **数据前提**：镜像 `index_weight` **必须含 `weight` 列**（仅 3 列 ⇒ 装配期
+  `RuntimeError`，文案含「缺列」「weight」）；表主键
+  `(index_code, con_code, trade_date)` 重复 ⇒ fail-loud 抛错。
+- **为何不用 ctx 访问器**（与 §9 的区别）：权重是 run 级**静态月度映射**、与
+  宇宙解析**同源同快照**，不是按 bar 查询的序列 ⇒ 与 `index_universe` 成对
+  **构造注入**，不复用 `ctx.valuation_history` 范式。
