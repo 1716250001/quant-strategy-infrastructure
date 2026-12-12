@@ -7,6 +7,21 @@
 
 ### 新增（Added）
 
+- **REQ-20261212-02 btf 策略层指数价格访问器**：新增 `ctx.index_history(symbol, end,
+  n_bars) -> list[Bar]`（数据源 `index_daily`；**名义价**、不参与 `price_view`，
+  `volume` 股 / `amount` 元）——守卫与 `valuation_history` 同构（`_guard_end` PIT
+  ＋ 抽取共享 `_guard_run_end`：R1-1 `end > run.end` 一律拒，含 `init(ctx)` 期
+  `now=None`，既有 `valuation_history` 报错文案逐字不变）；`n_bars <= 0` 返回 `[]`
+  且不触 loader；未注入 loader ⇒ `RuntimeError`。**下界跨 `run.period.start`**
+  （loader 装载全表历史、ctx 只按 `end` 截断——回溯窗口不得靠提前 `run.start`
+  实现）；新增 `btf/data/index_prices.py::IndexPriceLoader`（签名不含区间、按
+  `symbol` 全历史缓存、列集/表名/单位复用 `tables_meta`、坏行
+  `OHLC/pre_close` 空值剔除并计数告警、非指数代码 `ValueError`、无年文件/
+  缺列/主键重复 fail-loud）；`Engine` / `runtime._run_engine` 注入 `index_loader`。
+  README §11 记已知边界：无基准 run 的 `data_version` 指纹不覆盖 `index_daily`
+  （OBS-20261212-22）；**禁止**把指数码放进 `universe.symbols` 读价（OBS-20261212-23）。
+  版本不 bump（发版另定）。
+
 - **REQ-20261212-01 btf 策略层指数权重注入**：`universe.source=index` 时
   `IndexUniverseProvider` 由 3 列改读 4 列（`+weight`）并新增 `monthly_weights()`
   ——逐月 `{YYYYMM: {ts_code: w/Σw}}`（同快照过滤 `null`/`≤0` 后归一、代码升序

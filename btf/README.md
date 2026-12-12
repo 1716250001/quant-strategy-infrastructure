@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1375 项（l1–l5 + smoke 五层）
+├─ tests/            1399 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -204,3 +204,37 @@ class ReplicateWeighted(StrategyBase):
 - **为何不用 ctx 访问器**（与 §9 的区别）：权重是 run 级**静态月度映射**、与
   宇宙解析**同源同快照**，不是按 bar 查询的序列 ⇒ 与 `index_universe` 成对
   **构造注入**，不复用 `ctx.valuation_history` 范式。
+
+---
+
+## 11. 指数价格访问器（策略层只读）
+
+`ctx.index_history(symbol, end, n_bars)`（REQ-20261212-02）返回截至 `end`（含）
+最近 `n_bars` 个指数日线（升序 `list[Bar]`），数据源 `index_daily`。
+
+- **与 `history` 的差异（下界不对称）**：`history` 的下界锁 `run.period.start`
+  （engine 的 loader 按区间装配）；`index_history` 与 `valuation_history` 的
+  装载器**一次装载全表历史**，下界**跨 `run.period.start`**——回溯窗口
+  （如 `window=2500 + mom_lookback=250 + 1 = 2751`）属研究口径，**不得**靠提前
+  `run.period.start` 实现（那会污染绩效区间）。
+- **PIT 与区间上界**：`end > 当日` 任何阶段拒；`on_open` 且 `end == 当日` 拒；
+  `on_close` 且 `end == 当日` 可读；`end > run.end` 一律拒（**含 `init(ctx)` 期**
+  `now=None`，R1-1）；`end == run.end` 合法（区间内预计算）。
+- **价格视图与单位**：指数价为**名义价**，**不参与** `run.price_view`
+  （指数无复权语义，装载器不经过 `price_adjust`）；`volume` 单位**股**、
+  `amount` 单位**元**（经 `tables_meta` 的 `INDEX_DAILY` 换算 `×100 / ×1000`）。
+- **坏行与缺失**：`open/high/low/close/pre_close` 任一空的行**剔除并计数告警**
+  （`index_prices(<symbol>): 剔除坏行 N 条`）；`vol/amount` 空按 `0.0`。
+  某 symbol 无行 ⇒ `[]`；**不填 0、不前向填充**，坏行**不保留行位**。
+  表目录无年文件 / 年文件缺列（含 `pre_close`）/ 主键 `(ts_code, trade_date)`
+  重复 ⇒ fail-loud 抛错（不静默返回空）。
+- **代码范围**：仅指数代码（如 `000300.SH`）；非指数代码 ⇒ `ValueError`
+  （装载器经 `daily_table_of` 判定）。**禁止**把指数码放进 `universe.symbols`
+  以读价——指数会进入 `instruments`/截面并可被成交（OBS-20261212-23，另案）。
+- **注入与缓存**：`runtime` 每次 run 构造一个 `IndexPriceLoader`
+  （`btf/data/index_prices.py`；按 `symbol` 缓存全历史，二次调用零 IO，
+  首次装载全部年文件）；直接构造 `Engine`/`StrategyContext` 未注入 loader 时
+  调用 ⇒ `RuntimeError`（不返回 `[]` 冒充「无数据」）。
+- **已知边界（数据指纹）**：`index_daily` 仅在配置 `report.benchmark` 时纳入
+  `data_version` 指纹；无基准 run 调用 `index_history` 时指纹不覆盖该表
+  （与 `index_dailybasic` 同型缺口，OBS-20261212-22，另案）。

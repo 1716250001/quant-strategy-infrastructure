@@ -36,6 +36,7 @@ from btf.analytics.run_metrics import compute_run_metrics
 from btf.config.paths import RUNS_DIR
 from btf.config.validation import ConfigError
 from btf.data.coverage import check_coverage, check_etf_adjust_coverage
+from btf.data.index_prices import IndexPriceLoader
 from btf.data.memory import MemoryFeed  # noqa: F401  # 类型注记
 from btf.data.valuation import IndexValuationLoader
 from btf.domain.contracts import CONTRACT_VERSION
@@ -832,6 +833,10 @@ class BTFRuntime:
         # 23 个年文件）。构造零 IO：真实读盘只在策略调用
         # `ctx.valuation_history` 时发生（未使用的策略/配置零开销）。
         valuation_loader = IndexValuationLoader(root=getattr(self.feed, "root", None))
+        # **REQ-20261212-02**：策略层指数价格访问器的装载器——同型 run 级单例
+        # （按 `symbol` 缓存 `index_daily` 全历史；构造零 IO，仅在策略调用
+        # `ctx.index_history` 时读盘）。
+        index_loader = IndexPriceLoader(root=getattr(self.feed, "root", None))
         engine = Engine(
             self.feed,
             self.strategy,
@@ -853,6 +858,7 @@ class BTFRuntime:
             # 记账侧恒名义价（ADR-6 不动）；`nominal` 供对照与回归比对。
             price_view=str(run_cfg.get("price_view") or "adjusted"),
             valuation_loader=valuation_loader,
+            index_loader=index_loader,
         )
         return engine.run()
 

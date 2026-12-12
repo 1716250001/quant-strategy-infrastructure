@@ -18,6 +18,13 @@ history() 调用纯内存切片——B2 月调仓 10 年 50 标的 ≈ 50 次单
 `_guard_end` 单点守卫；**下界跨 `run.period.start`**（loader 一次性装载
 全表历史，本层只按 `end` 截断——回溯窗口属研究口径，不得靠提前
 `run.start` 实现）。
+
+指数价格访问器（REQ-20261212-02）：`index_history()` 读指数日线
+（`index_daily`；装载器 `btf/data/index_prices.py`）。**下界不对称**：
+`history` 下界＝`run.period.start`（engine 的 loader 按区间装配），而
+`valuation_history` / `index_history` 下界**跨 `run.start`**（loader 装载
+全表历史，本层只按 `end` 截断）；三者共用 `_guard_end`（PIT）与
+`_guard_run_end`（R1-1 区间上界）。
 """
 
 from __future__ import annotations
@@ -100,6 +107,7 @@ class StrategyContext:
         history_cache: BoundedDict[str, Any] | None = None,
         valuation_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
+        index_loader: Callable[[str], tuple[Sequence[TradingDate], Sequence[Bar]]] | None = None,
     ):
         """`history_cache`（**19 号 §194 Z 转正**）：引擎注入的**跨 bar 共享**
         LRU（生命周期归引擎，`Engine.run()` 开头重建）；缺省 None ⇒ 本 ctx 自建
@@ -107,7 +115,11 @@ class StrategyContext:
 
         `valuation_loader`（**REQ-20261211-01**）：`(symbol, field) → (dates,
         values)` 的 run 级只读装载器（`btf/data/valuation.py`）；缺省 None ⇒
-        `valuation_history()` **fail-loud**（`RuntimeError`），不静默返回空。"""
+        `valuation_history()` **fail-loud**（`RuntimeError`），不静默返回空。
+
+        `index_loader`（**REQ-20261212-02**）：`symbol → (dates, bars)` 的 run 级
+        只读装载器（`btf/data/index_prices.py`）；缺省 None ⇒ `index_history()`
+        **fail-loud**（`RuntimeError`，文案含 `index_loader`）。"""
         self._now = now
         self._portfolio = portfolio
         self._data = data
@@ -134,6 +146,7 @@ class StrategyContext:
         self.end = end
         self._universe_loader = universe_loader
         self._valuation_loader = valuation_loader
+        self._index_loader = index_loader
 
     # ── 数据访问（只读，前视封堵）──
     def universe(self) -> Sequence[Instrument]:
@@ -184,6 +197,20 @@ class StrategyContext:
                 f"当日 bar 未收盘（close 在其后产生）；"
                 f"请改用 end < {current}（RC-10）"
             )
+
+    def _guard_run_end(self, end: TradingDate, *, api: str) -> None:
+        """R1-1 区间上界守卫（`valuation_history` / `index_history` **共用**）。
+
+        `init(ctx)` 阶段 `now=None`（`_guard_end` 放行），而两个 loader 均装载
+        **全部**年份（无 `run.end` 物理上界），若不拦，策略可在 init 读到回测
+        终点之后的真实未来数据。故上界独立于相位：`end > run.end` 一律拒
+        （`end == run.end` 合法——区间内预计算）。
+
+        文案模板保留子串「超过回测区间终点」，`api` 只替换方法名
+        （`valuation_history` 文案逐字不变，抽取零回归）。
+        """
+        if end > self.end:
+            raise RuntimeError(f"前视封堵：{api} end={end} 超过回测区间终点 {self.end}")
 
     def history(
         self, symbol: str, end: TradingDate, fields: Sequence[str] | None = None, n_bars: int = 1
@@ -238,18 +265,42 @@ class StrategyContext:
         if self._valuation_loader is None:
             raise RuntimeError("本引擎装配未注入 valuation_loader（index_dailybasic 估值不可用）")
         self._guard_end(end, api="valuation_history")
-        # **R1-1（2026-12-12）**：区间上界守卫——`init(ctx)` 阶段 `now=None`
-        # （`_guard_end` 放行），而估值 loader 装载**全部**年份（无 `run.end`
-        # 物理上界），若不拦，策略可在 init 读到回测终点之后的真实未来估值。
-        # 故上界独立于相位：`end > run.end` 一律拒（`end == run.end` 合法）。
-        if end > self.end:
-            raise RuntimeError(f"前视封堵：valuation_history end={end} 超过回测区间终点 {self.end}")
+        self._guard_run_end(end, api="valuation_history")
         if n_bars <= 0:
             return []
         dates, values = self._valuation_loader(symbol, field)
         hi = bisect_right(dates, end)  # 首个 > end 的位置
         lo = max(0, hi - n_bars)
         return list(zip(dates[lo:hi], values[lo:hi], strict=True))
+
+    def index_history(self, symbol: str, end: TradingDate, n_bars: int) -> list[Bar]:
+        """截至 end（含）的最近 n_bars 个指数日线（升序）；与 `history` 的差异＝**下界跨
+        `run.period.start`**（装载器装载全表历史，本方法只按 `end` 截断；`history`
+        的下界锁 `run.start`）。数据源 `index_daily`（REQ-20261212-02；装载器
+        `btf/data/index_prices.py`）：
+
+        - **守卫顺序**：未注入 loader ⇒ `RuntimeError`（文案含 `index_loader`，
+          不返回 `[]`）→ `_guard_end`（`end > now` 任何阶段拒；`on_open` 且
+          `end == now` 拒；`on_close` 且 `end == now` 可读）→ `_guard_run_end`
+          （R1-1：`end > run.end` 一律拒，含 `init(ctx)` 期 `now=None`；
+          `end == run.end` 合法）→ `n_bars <= 0` ⇒ `[]`（**不触 loader**）。
+        - **价格视图**：**名义价**，不参与 `price_view`（指数无复权语义）；
+          `volume` 单位**股**、`amount` 单位**元**（经 `tables_meta` 换算）。
+        - **缺失**：该 symbol 无行 → `[]`；坏行（OHLC/pre_close 空值）由装载器
+          剔除，**不填 0、不前向填充、不保留行位**。
+        - **非指数代码** ⇒ `ValueError`（由装载器经 `daily_table_of` 判定，
+          strategy 层不 import data 层）。
+        """
+        if self._index_loader is None:
+            raise RuntimeError("本引擎装配未注入 index_loader（index_daily 指数日线不可用）")
+        self._guard_end(end, api="index_history")
+        self._guard_run_end(end, api="index_history")
+        if n_bars <= 0:
+            return []
+        dates, bars = self._index_loader(symbol)
+        hi = bisect_right(dates, end)  # 首个 > end 的位置
+        lo = max(0, hi - n_bars)
+        return list(bars[lo:hi])
 
     def state(self, symbol: str) -> TradingState | None:
         """当日状态面板行（停牌/涨跌停/ST）。"""
