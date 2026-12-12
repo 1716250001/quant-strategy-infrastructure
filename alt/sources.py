@@ -8,6 +8,9 @@ alt/sources.py — 表级取数覆盖（REQ-20261204-01）
 
     · stock_ebs_lg（ebs_lg）：legulegu JSON 已删 `peSpreadAverage`，
       akshare 内部硬选 4 列 → 裸 `KeyError`；
+      ⚠ REQ-20261210-04 起该表判重键改为 ["date"]：回填历史均线是
+      防 `keep="last"` 用 NaN 覆盖的唯一防线；源端键近似改名改为
+      抛 SOURCE_INCOMPLETE 停写待裁（不再本地映射）；
     · index_option_100etf_min_qvix（qvix_100etf_min）：vix100.csv 含
       `#NUM!` 非数值单元格 → pandas 3.0.3 把列推断为 str dtype，
       akshare 再 `df.loc[:, "qvix"] = to_numeric(...)` 原地赋值 →
@@ -99,6 +102,10 @@ def _find_avg_column(columns):
     R1 纪律：优先精确键 `peSpreadAverage`；若源端把它**改名**，只接受
     键名语义明确的近似形态（含 average/avg/mean 或 ma 后缀）；
     **禁止按位置回退**（JSON 键无语义顺序，缺中间列按位置映射必然错配）。
+
+    ⚠ REQ-20261210-04 P0-3(b)：近似改名（renamed=True）一律**停写待裁**，
+      不得本地映射。改判重键后同日覆盖为 keep="last"，一次语义不同的改名
+      会静默改写全部历史均线（5,254 个值）；故由调用方抛 SOURCE_INCOMPLETE。
     """
     if _EBS_LG_AVG_EXACT in columns:
         return _EBS_LG_AVG_EXACT, False
@@ -116,12 +123,15 @@ def _find_avg_column(columns):
 def _load_existing_avg():
     """读现有 ebs_lg 表的历史「股债利差均线」（date→值），供删除分支保留历史。
 
-    ⚠ 为什么必须回填（2026-12-04 首跑实证）：
-      `ebs_lg` 的 subset 是 `"*"`（全列判重），若整批表的均线列全是 NaN，
-      历史行会因"值与库里不同"被当成新行插入 → **同一日期出现两行**
-      （一行旧值、一行 NaN）。故删除分支必须把历史值带回本批数据，
-      使历史行逐列相等（幂等），只有真正的新日期落 NaN。
+    ⚠ 改键后的唯一保值防线（REQ-20261210-04 P0-2）：
+      `ebs_lg` 判重键已由全列 `"*"` 改为 `["date"]`，跨批同日覆盖由
+      `merge_append keep="last"` 决定。源端自 2026-12-04 起已删除
+      `peSpreadAverage` → 整批均线列全 NaN；若不回填，新批（同日全 NaN）
+      会**静默覆盖**库里 5,254 个历史非空值（行数不变、无报错）。
+      故删除分支必须把历史值带回本批数据，只有真正的新日期落 NaN。
       读失败时**报错停写**（宁可失败，不可静默丢历史）。
+      **禁止删除/绕过本函数**；也禁止用 drop_empty_rows 代替它
+      （后者按价格列/核心指标列判空，不判均线列）。
     """
     path = os.path.join(alt_table_dir("ebs_lg"), "ebs_lg.parquet")
     if not os.path.exists(path):
@@ -137,6 +147,7 @@ def parse_legulegu_ebs(payload, history_avg=None) -> pd.DataFrame:
     列：`日期` / `沪深300指数` / `股债利差` / `股债利差均线`（4 列，顺序同 akshare）。
     缺 `peSpreadAverage`（删除分支）：保留该列；历史日期回填既有值（history_avg，
     None = 从 alt 库读取）、新行置 NaN + 一次性告警；
+    近似改名（renamed）：抛 SOURCE_INCOMPLETE 停写待裁（REQ-20261210-04 P0-3b）；
     缺 `close`/`peSpread` 等必需键：抛可读 ValueError（不得裸 KeyError）。
     """
     rows = (payload or {}).get("data") or []
@@ -166,12 +177,16 @@ def parse_legulegu_ebs(payload, history_avg=None) -> pd.DataFrame:
             f"本批 {n_new} 行为新日期置 NaN；见 alt/spec.py KNOWN_ISSUES"
         )
     else:
-        df = df.rename(columns={avg_key: "股债利差均线"})
         if renamed:
-            _warn_once(
-                f"ebs_lg: 源端键已改名 {avg_key!r} → 股债利差均线（本地兼容映射，"
-                "请核对语义）"
+            # REQ-20261210-04 P0-3(b)：近似改名 → 停写待裁（fail-closed）。
+            # 改判重键后同日覆盖为 keep="last"，一次语义不同的改名会静默
+            # 改写全部历史均线（5,254 个值）；本地映射不再是安全的默认。
+            raise SOURCE_INCOMPLETE(
+                f"ebs_lg: 源端键 {avg_key!r} 疑似改名（非精确 {_EBS_LG_AVG_EXACT!r}）"
+                "→ 语义待人工裁定，本批不写库；核对语义后更新 "
+                "alt/sources.py::_find_avg_column 再恢复日更"
             )
+        df = df.rename(columns={avg_key: "股债利差均线"})
 
     out = df[["日期", "沪深300指数", "股债利差", "股债利差均线"]].copy()
     out["日期"] = pd.to_datetime(out["日期"], errors="coerce").dt.date

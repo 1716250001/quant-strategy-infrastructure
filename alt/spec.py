@@ -252,6 +252,18 @@ P0 = [
     # —— 无参一次型 ——
     # 注：以下均为**日频**数据，max_age_days 设 15（留足长假余量）；
     #     若超过 15 天没更新，说明日更链路断了，必须报警。
+    # ⚠ REQ-20261210-04（2026-12-12）：判重键由全列 "*" 改为 ["date"]——
+    #   ① 语义：同日只保留 1 行；同日冲突以**新批值**为准
+    #      （跨批由 merge_append keep="last" 决定，不传 dup_keep）；
+    #   ② 改键后失败模式从"同日两行（可见）"变"同日整行覆盖（静默）"，
+    #      故必须同时落三条防线：
+    #      · P0-2 保值：alt/sources.py::_load_existing_avg 回填历史
+    #        「股债利差均线」（源端已删 peSpreadAverage），禁止删除/绕过；
+    #      · P0-3(a) 空值不覆盖：drop_empty_rows + core_metric_cols（无 OHLC
+    #        列时按核心两列判空，见 alt/io.py::_drop_all_empty_rows）；
+    #      · P0-3(b) 改名停写：源端键近似改名 → SOURCE_INCOMPLETE 待人工裁定；
+    #   ③ assert_unique_key：写入后重读断言 date 唯一（本单唯一日更主闸门；
+    #      audit --dupes 对 subset 列表只报"提示"且 rc 恒 0，不能当闸门）。
     TableSpec(
         "ebs_lg",
         "stock_ebs_lg",
@@ -259,9 +271,12 @@ P0 = [
         "single",
         "date",
         src_date_col="日期",
-        subset="*",
+        subset=["date"],
         mode="once",
         max_age_days=15,
+        drop_empty_rows=True,
+        core_metric_cols=["沪深300指数", "股债利差"],
+        assert_unique_key=True,
         note="股债利差（2005至今）",
     ),
     TableSpec(
@@ -622,10 +637,12 @@ KNOWN_ISSUES = [
         "kind": "源端字段删除",
         "detail": "legulegu equity-bond-spread 返回 JSON 已无 peSpreadAverage"
         "（2026-12-04 探针键集：close/code/date/dvSpread/dvTtmSpread/peSpread）；"
-        "alt/sources.py 本地适配保留历史列、新行置 NaN",
+        "alt/sources.py 本地适配保留历史列、新行置 NaN"
+        "。REQ-20261210-04 起判重键由全列改 date：历史均线仅靠 sources.py 回填"
+        "保值（禁止删除），源端键近似改名 → SOURCE_INCOMPLETE 停写待裁",
         "impact": "股债利差均线自 2026-12-01 起不再更新（历史至 2026-11-30 仍可用）；"
         "沪深300指数/股债利差正常日更",
-        "detect": "alt.update 单次运行首次命中时输出 [提示] 告警",
+        "detect": "alt.update 单次运行首次命中时输出 [提示] 告警；改名分支抛 SOURCE_INCOMPLETE",
     },
     {
         "name": "qvix_100etf_min（深证100ETF波指-分时）",

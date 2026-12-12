@@ -4,7 +4,8 @@
 覆盖：
   · REQ-20261204-01（R1–R4）：
     - 分派边界（R3）：未登记函数返回 None（回落 akshare）
-    - ebs_lg（R1）：peSpreadAverage 存在 / 删除（NaN + 告警一次）/ 近似改名 /
+    - ebs_lg（R1）：peSpreadAverage 存在 / 删除（NaN + 告警一次）/ 近似改名
+      （REQ-20261210-04 起 fail-closed → SOURCE_INCOMPLETE）/
       必需键缺失（可读 ValueError，不得裸 KeyError）；normalize 后行数 > 0
     - qvix_100etf_min（R2）：冻结 → SOURCE_FROZEN；缺 Last-Modified →
       SOURCE_INCOMPLETE；更新分支 → 239 行、9:30–15:00；末行未达 15:00 →
@@ -107,7 +108,7 @@ def test_ebs_lg_missing_average_column_no_keyerror():
     assert list(df.columns) == ["日期", "沪深300指数", "股债利差", "股债利差均线"]
     assert len(df) == 2
     assert df["沪深300指数"].notna().all() and df["股债利差"].notna().all()
-    # 历史日期回填既有值（防 subset="*" 全列判重把历史行当新行重复插入）
+    # 历史日期回填既有值（REQ-20261210-04 起：防 keep="last" 用 NaN 覆盖历史非空值）
     assert df["股债利差均线"].iloc[0] == 0.0615
     assert pd.isna(df["股债利差均线"].iloc[1])
 
@@ -118,14 +119,17 @@ def test_ebs_lg_missing_average_column_no_keyerror():
     assert sources.drain_warnings() == []
 
 
-def test_ebs_lg_renamed_average_column_mapped():
-    """近似改名 → 兼容映射到 股债利差均线，并留一次告警（不得按位置回退）。"""
-    df = sources.parse_legulegu_ebs(
-        _ebs_payload({"peSpreadAvg": [0.062, 0.063]}), history_avg={}
-    )
-    assert df["股债利差均线"].tolist() == [0.062, 0.063]
-    warns = sources.drain_warnings()
-    assert len(warns) == 1 and "peSpreadAvg" in warns[0]
+def test_ebs_lg_renamed_average_column_fail_closed():
+    """近似改名 → SOURCE_INCOMPLETE 停写待裁（REQ-20261210-04 P0-3b，不再本地映射）。
+
+    改判重键后同日覆盖为 keep="last"，一次语义不同的改名会静默改写全部历史
+    均线；故必须 fail-closed：抛出含键名与处置指引的错误，且零写入。
+    """
+    with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
+        sources.parse_legulegu_ebs(_ebs_payload({"peSpreadAvg": [0.062, 0.063]}), history_avg={})
+    msg = str(ei.value)
+    assert "peSpreadAvg" in msg and "待人工裁定" in msg
+    assert sources.drain_warnings() == []  # 不再走告警分支
 
 
 def test_ebs_lg_missing_required_key_readable_error():

@@ -111,12 +111,17 @@ def _dedupe_info_first(df: pd.DataFrame, sub, spec: TableSpec):
     return out.drop(columns=["__pos__", "__info__"]).reset_index(drop=True), lines
 
 
-def _drop_all_empty_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """丢弃 open/high/low/close **全部为空**的行（spec.drop_empty_rows=True 时用）。
+def _drop_all_empty_rows(df: pd.DataFrame, spec: TableSpec) -> pd.DataFrame:
+    """丢弃「判定列全部为空」的行（spec.drop_empty_rows=True 时用）。
 
-    只按"实际存在的价格列"判定；四列都不存在时不丢任何行。
+    判定列：优先**实际存在**的 open/high/low/close；四列都不存在时回退
+    spec.core_metric_cols（REQ-20261210-04：ebs_lg 无价格列，靠核心两列
+    「沪深300指数」「股债利差」兜底，否则本函数对它是 no-op）。
+    两处都没有可判定列时不丢任何行。
     """
     cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+    if not cols:
+        cols = [c for c in (spec.core_metric_cols or []) if c in df.columns]
     if not cols:
         return df.reset_index(drop=True)
     return df.dropna(subset=cols, how="all").reset_index(drop=True)
@@ -478,13 +483,14 @@ def save(
         result["warnings"].append(warn)
 
     # ── P0-5 空行治理（仅 spec.drop_empty_rows=True；REQ-20261210-01 §3.5）──
-    #    open/high/low/close 全为空的行在落盘前丢弃：
+    #    判定列全为空的行在落盘前丢弃（有 OHLC 列时按价格四列，否则回退
+    #    spec.core_metric_cols，见 _drop_all_empty_rows）：
     #    ① 阻断源端空桩（如 k.csv 2026/11/19 全空行）在恢复日被回写；
     #    ② 阻断空行覆盖本地有值行（改键后 merge_append 以新行覆盖同日旧行）。
     #    整批全空 → 不写盘、不进 QC 告警（是源端空批，不是冻结）。
     if spec.drop_empty_rows:
         _n_all = len(df)
-        df = _drop_all_empty_rows(df)
+        df = _drop_all_empty_rows(df, spec)
         _n_empty = _n_all - len(df)
         if _n_empty:
             result["warnings"].append(

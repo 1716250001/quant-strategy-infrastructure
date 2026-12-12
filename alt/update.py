@@ -277,6 +277,10 @@ def plan_one(sp, target_date, lookback, state, force=False, ckpt=None):
 def update_single(sp, limiter, ckpt, dry_run=False):
     """single 布局：全量刷新（force=True 绕过断点，靠 subset 去重保幂等）。
 
+    ebs_lg（REQ-20261210-04，subset=["date"]）：靠该键保**同日唯一**，
+      同日冲突以新批值为准（merge_append keep="last"，新值优先）；
+      修订日体现为 added=0 + changed=True，不是"静默冻结"。
+
     v1.2：**区间表**（range_params，如中行牌价）不做全量刷新——
       日更窗口 = 最近 30 自然日（重叠幂等靠 subset 去重；
       全历史重拉会触发 R-19 隐式分页的请求放大）。

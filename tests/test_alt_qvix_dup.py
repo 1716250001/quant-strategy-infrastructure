@@ -4,7 +4,7 @@
 覆盖 03-路线图 §3.6 U1–U12：
 
   U1  spec 契约：9 张 subset=["date"] + dup_keep/drop_empty_rows/assert_unique_key；
-      subset="*" 46→37；总表数仍 102
+      subset="*" 46→36（REQ-20261210-04 再减 1：ebs_lg 改键）；总表数仍 102
   U2  批内同日两行、值冲突、均非空（模拟 20261102）→ 落盘 1 行 = 首行；warnings 留痕
   U3  批内首行全空、次行有值 → 落盘 = 有值行（info_first）
   U4  既有有值行 + 新批同日全空（drop_empty_rows）→ 整批丢弃、不覆盖、不新增
@@ -14,7 +14,7 @@
   U8  跨批同日修正值 → 文件取新值（merge_append keep="last" 不受 dup_keep 影响）
   U9  清理工具夹具（9 表 × 30 条）：dry-run 计划 30 条；--apply 后逐表减行 + 备份 + 回执
   U10 清理工具夹具篡改 1 个数值 → 校验失败、零写入、非零退出
-  U11 其他表（ebs_lg）三字段默认值不变
+  U11 其他表三字段默认值不变（ebs_lg 已按 REQ-20261210-04 改键，改用 congestion_lg）
   U12 整批全空 → ok=True / rows=0，不写盘、不进 QC 告警
 
 全程离线：不触网、不读写真实 parquet；全部 tmp_path + 临时授权根。
@@ -68,7 +68,7 @@ def test_u1_spec_contract():
         assert sp.assert_unique_key is True, name
         assert sp.layout == "single", name
     n_star = sum(1 for s in sp_mod.ALL_SPECS if s.subset == "*")
-    assert n_star == 37  # 46 → 37（本单只改 9 张）
+    assert n_star == 36  # 46 → 37（本单改 9 张）→ 36（REQ-20261210-04：ebs_lg 改键）
 
 
 # ============================================================
@@ -359,11 +359,14 @@ def test_u10_clean_tool_tamper_aborts_zero_write(tmp_path, monkeypatch, capsys):
 # U11 其他表默认值不变
 # ============================================================
 def test_u11_other_tables_keep_defaults():
-    for name in ("ebs_lg", "buffett_lg", "qvix_50etf_min"):
+    for name in ("buffett_lg", "congestion_lg", "qvix_50etf_min"):
         sp = sp_mod.get(name)
         assert sp.dup_keep == "last", name
         assert sp.drop_empty_rows is False, name
         assert sp.assert_unique_key is False, name
+    # ebs_lg 已按 REQ-20261210-04 改键（subset=["date"] + 三字段非默认），
+    # 其契约由 tests/test_alt_ebs_lg_key.py::test_t1_spec_contract_ebs_lg 断言
+    assert sp_mod.get("buffett_lg").core_metric_cols == []
 
 
 # ============================================================
