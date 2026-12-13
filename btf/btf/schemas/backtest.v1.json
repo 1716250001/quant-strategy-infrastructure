@@ -122,6 +122,12 @@
           "enum": ["meta", "fast", "full"],
           "description": "数据指纹档位（BB-1 / 19 号 §39.4 + §40.1 实测修正）：meta=Parquet 元数据（行数/行组统计/大小+mtime），毫秒级——**缺省**；fast=键列内容抽样，大表 10 年 6 表 ≈7.2s；full=全列抽样，可检出数值级修订（重）。缺省 meta 使装配/落盘开销 ~0（原缺省 fast 曾令 B4 网格外推 664s→3647s）"
         },
+        "extra_tables": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["index_daily", "index_dailybasic", "index_weight"] },
+          "description": "额外纳入 data_version 指纹的表（REQ-20261213-02）：策略经 ctx 访问器（index_history/valuation_history）或注入实际读取、但不在基础表集内的外部输入表；声明即契约（表缺失/零行 ⇒ 装配期 ConfigError）。白名单与 btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED 双处同源；index_daily 已由 report.benchmark 纳入时重复声明幂等"
+        },
         "quality": {
           "type": "object",
           "additionalProperties": false,

@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1399 项（l1–l5 + smoke 五层）
+├─ tests/            1425 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -86,6 +86,14 @@ run:
   - `mixed` —— 按代码段自动路由三表（`daily` / `fund_daily` / `index_daily`）
   - 宇宙里有 ETF/LOF/指数却用了 `tushare_parquet` ⇒ **装配期直接 `ConfigError`**（不静默跑出 0 交易日）
 - **ETF 场景必需 `metadata/fund_basic.parquet`**（`fund_type`／`benchmark` 供 CC-2 判定涨跌幅档位）；**缺表即 fail-closed 拒跑**。
+- **外部输入表纳入指纹（`data.extra_tables`）**：策略经 `ctx.index_history` /
+  `ctx.valuation_history` 读取的 `index_daily` / `index_dailybasic` 默认**不在**
+  `data_version` 表集内——需在配置显式声明，如 `data.extra_tables: [index_daily]`。
+  白名单仅三表（`index_daily` / `index_dailybasic` / `index_weight`，真源
+  `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源）；
+  **声明即契约**：表缺失或零行 ⇒ 装配期 `ConfigError`（内存 Feed 同样拒跑）。
+  `universe.source=index` 时 `index_weight` **自动**纳入，无需声明
+  （REQ-20261213-02）。
 
 ---
 
@@ -204,6 +212,13 @@ class ReplicateWeighted(StrategyBase):
 - **为何不用 ctx 访问器**（与 §9 的区别）：权重是 run 级**静态月度映射**、与
   宇宙解析**同源同快照**，不是按 bar 查询的序列 ⇒ 与 `index_universe` 成对
   **构造注入**，不复用 `ctx.valuation_history` 范式。
+- **数据指纹**：`source=index` 的表集**自动**纳入 `index_weight`
+  （REQ-20261213-02，OBS-20261212-18 闭合）——权重快照不同即
+  `data_version.content_hash` 不同；`anchor_date` 水位仍只取行情表
+  （`index_weight` 是成分快照，**永不入水位**）。
+- **已知数据瑕疵**：`index_weight` 有 1 条畸形日期行（`trade_date="2018 131"`，
+  OBS-20261213-09）；纳入指纹后 `tables_detail.index_weight.date_min` 可能显示
+  怪值——仅影响披露展示、不影响 digest，append-only 不清洗。
 
 ---
 
@@ -235,6 +250,14 @@ class ReplicateWeighted(StrategyBase):
   （`btf/data/index_prices.py`；按 `symbol` 缓存全历史，二次调用零 IO，
   首次装载全部年文件）；直接构造 `Engine`/`StrategyContext` 未注入 loader 时
   调用 ⇒ `RuntimeError`（不返回 `[]` 冒充「无数据」）。
-- **已知边界（数据指纹）**：`index_daily` 仅在配置 `report.benchmark` 时纳入
-  `data_version` 指纹；无基准 run 调用 `index_history` 时指纹不覆盖该表
-  （与 `index_dailybasic` 同型缺口，OBS-20261212-22，另案）。
+- **数据指纹（已闭合）**：`index_daily` 在配置 `report.benchmark` 时**自动**纳入
+  `data_version`；无基准 run 调用 `index_history` 时，须显式声明
+  `data.extra_tables: [index_daily]` 才纳入指纹（`index_dailybasic` 同理——
+  OBS-20261212-22 的闭合方式是**声明**而非自动纳入）。声明即契约（缺失/零行 ⇒
+  `ConfigError`）；声明后 `anchor_date` 水位自动变为 `min(daily, index_daily)`
+  （读了该表，其滞后就该计入），跨口径对比须换锚点。白名单语义＝「策略经
+  ctx/注入可达、且不在基础表集内的表」——**新增访问器须同步扩**白名单常量与
+  Schema `enum`（单测双向断言防漂移），否则 `extra_tables` 无法声明。
+  **口径边界**（R1）：存在性/行数按**全表**校验，指纹按**区间年份**取样（声明表
+  仅区间外有数据时指纹贡献 0 行、不报错）；`persist=False`（网格/内存回测）不计算
+  指纹 ⇒ `extra_tables` 声明在该路径**不校验**（落盘路径与内存 Feed 均 fail-closed）。

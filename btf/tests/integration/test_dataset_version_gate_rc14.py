@@ -255,3 +255,42 @@ class TestGateTableSetMatchesActualUse:
             .build()
         )
         assert any("数据版本门禁通过" in n for n in rt.assembly_notes)
+
+
+# ─────────────────────────────────────────────────────────────
+# 四、REQ-20261213-02（OBS-20261212-18）：source=index ⇒ index_weight 入表集
+# ─────────────────────────────────────────────────────────────
+def _index_cfg() -> dict:
+    """`source=index`（hs300）配置——门槛/冻结/manifest 须**同一表集**。"""
+    return {
+        "schema_version": "backtest.v1",
+        "run": {
+            "strategy": "tests.fixtures.monthly_equal:MonthlyEqualWeight",
+            "params": {},
+            "universe": {"source": "index", "index": "hs300"},
+            "period": {"start": "2019-01-01", "end": "2019-06-30"},
+            "initial_cash": 1_000_000.0,
+        },
+        "data": {"feed": "tushare_parquet", "feed_params": {"root": str(ROOT)}},
+        "risk": {"rules": [], "allow_empty_chain": True},
+        "execution": {"handler": "next_open", "cost_model": "zero", "rebalancer": "full"},
+    }
+
+
+@requires_mainlib
+class TestIndexUniverseCoversIndexWeight:
+    """T11：`source=index` 的表集含 `index_weight`，且门禁 ≡ 冻结清单同源。
+
+    缺口（OBS-20261212-18）：成分宇宙的持仓由 `index_weight` 月末快照决定，
+    旧实现表集永不含该表 ⇒ 两次权重快照不同的 run 可能共享同一 `data_version`。
+    """
+
+    def test_t11_gate_and_freeze_same_table_set(self):
+        from btf.runtime import BTFRuntime
+
+        rt = BTFRuntime().load_config(_index_cfg()).build()
+        gate_tables = rt._data_tables()
+        frozen = rt.dataset_fingerprint()
+        assert "index_weight" in gate_tables, gate_tables
+        assert gate_tables == frozen["tables"], (gate_tables, frozen["tables"])
+        assert "index_weight" in frozen["tables"]

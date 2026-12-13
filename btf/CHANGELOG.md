@@ -7,6 +7,25 @@
 
 ### 新增（Added）
 
+- **REQ-20261213-02 btf 指纹表集扩展（`index_weight` 条件纳入 + `data.extra_tables`）**：
+  `data_tables()` 新增两条分支——① **仅 `run.universe.source == "index"` 宇宙**纳入
+  `index_weight`（成分持仓由月末权重快照决定，快照不同必须反映到 `data_version`；
+  OBS-20261212-18 闭合；判定对象是**宇宙来源**而非标的类型：`source=index` 展开后的
+  `instruments` 是成分并集，本就不含指数码）；② 支持 `data.extra_tables: [表…]` 声明
+  并入表集（白名单 `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED`＝`index_daily` /
+  `index_dailybasic` / `index_weight`，与 Schema `enum` 双处同源；OBS-20261212-22 的
+  闭合方式是**显式声明** `index_daily`，不自动纳入）。**声明即契约**：声明的表装配期
+  必须存在且行数 > 0，否则 `ConfigError`（含表名与查找根；内存 Feed 无文件主库同样
+  拒跑，不产假指纹）；非白名单表（含基础表）一律 `ConfigError`；`index_daily` 已由
+  `report.benchmark` 纳入时重复声明幂等（set 去重）。**纯股票/ETF 配置表集逐字不变**。
+  `anchor_date` 水位口径**不变**：仍取 `_PRICE_TABLES`（daily/fund_daily/index_daily）
+  的 `min`——声明 `extra_tables:[index_daily]` 后水位自动变为 `min(daily, index_daily)`
+  （读了该表，其滞后就该计入），`index_weight` 是成分快照**永不入水位**；跨口径对比
+  须换锚点。成本提示：`index_weight` 为 SINGLE 单文件 6.36M 行，`full` 档全列抽样
+  代价高（缺省 `meta` 档只读 footer，无虞）；畸形日期行 `trade_date="2018 131"`
+  （OBS-20261213-09，append-only 不清洗）可能使 `tables_detail.index_weight.date_min`
+  显示怪值，仅影响披露展示、不影响 digest。版本不 bump（发版另定）。
+
 - **REQ-20261212-02 btf 策略层指数价格访问器**：新增 `ctx.index_history(symbol, end,
   n_bars) -> list[Bar]`（数据源 `index_daily`；**名义价**、不参与 `price_view`，
   `volume` 股 / `amount` 元）——守卫与 `valuation_history` 同构（`_guard_end` PIT

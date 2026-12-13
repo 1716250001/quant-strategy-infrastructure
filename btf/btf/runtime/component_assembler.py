@@ -117,7 +117,9 @@ class ComponentAssembler:
 
         价格表按宇宙实际标的的 `daily_table_of` 取（股票/ETF/指数混合表场景）；
         另含身份与状态侧（stock_basic / suspend_d / adj_factor / 限价表）与
-        基准（index_daily，配了 `report.benchmark` 才计入）。
+        基准（index_daily，配了 `report.benchmark` 才计入）；`source=index` 宇宙
+        另纳入 `index_weight`（REQ-20261213-02），`data.extra_tables` 声明的表
+        并入（白名单 + 声明即契约，见 `_declared_extra_tables`）。
         """
         from btf.data.tables_meta import daily_table_of
         from btf.domain.types import is_fund_code
@@ -132,7 +134,68 @@ class ComponentAssembler:
             tables.add("fund_basic")
         if (self.rt.config.get("report") or {}).get("benchmark"):
             tables.add("index_daily")
+        # REQ-20261213-02（OBS-20261212-18）：**仅 `source=index` 宇宙**纳入
+        # `index_weight`——成分宇宙由 `index_weight` 月末快照决定，权重快照变化
+        # 必须反映到 `data_version`。判定对象是**宇宙来源**（`run.universe.source`）
+        # 而非标的类型：`_index()` 展开后的 `instruments` 是成分并集（股票/ETF），
+        # 本就不含指数码；纯股票/ ETF 配置逐字不变。
+        if self._universe_source() == "index":
+            tables.add("index_weight")
+        tables |= self._declared_extra_tables()
         return sorted(tables)
+
+    def _universe_source(self) -> str:
+        """有效宇宙来源（与 `UniverseResolver.resolve` **同源同缺省**：explicit）。"""
+        universe_cfg = (self.rt.config.get("run") or {}).get("universe") or {}
+        return str(universe_cfg.get("source", "explicit"))
+
+    def _declared_extra_tables(self) -> frozenset[str]:
+        """`data.extra_tables`：白名单校验 + 「声明即契约」存在性/行数校验（A5）。
+
+        白名单（`EXTRA_TABLES_ALLOWED`）语义＝策略经 ctx/注入可达、且不在基础
+        表集内的表；已由既有分支纳入者（如 `report.benchmark` 的 `index_daily`）
+        重复声明**幂等去重**（set 去重；与 Schema `uniqueItems` 的严格性不同，
+        编程式 config 允许重复）。守卫挂在 `data_tables()` 入口 ⇒ 门禁 /
+        `bt dataset freeze` / manifest 三路同源生效；内存 Feed 的指纹早退分支
+        另在 `compute_data_version()` 内复用本方法（R1-1）。
+        """
+        declared = (self.rt.config.get("data") or {}).get("extra_tables") or []
+        if not declared:
+            return frozenset()
+        if not isinstance(declared, (list, tuple)) or not all(isinstance(x, str) for x in declared):
+            raise ConfigError(["data.extra_tables: 须为字符串数组（声明即契约）"])
+        from btf.data.tables_meta import EXTRA_TABLES_ALLOWED
+
+        unknown = sorted(set(declared) - EXTRA_TABLES_ALLOWED)
+        if unknown:
+            raise ConfigError(
+                [
+                    f"data.extra_tables: 表 {unknown} 不在白名单 "
+                    f"{sorted(EXTRA_TABLES_ALLOWED)}"
+                    "（基础表无需声明；未登记表不得声明）"
+                ]
+            )
+        root = getattr(getattr(self.rt, "feed", None), "root", None)
+        if root is None:
+            raise ConfigError(
+                [
+                    f"data.extra_tables: 声明的表 {sorted(set(declared))} 无法核验——"
+                    "内存 Feed 无文件主库（声明即契约，拒跑）"
+                ]
+            )
+        from btf.data.core import YearTableStore
+
+        store = YearTableStore(Path(root))
+        for name in sorted(set(declared)):
+            metas = store.file_metas(name)
+            if not metas or sum(m.num_rows for m in metas) == 0:
+                raise ConfigError(
+                    [
+                        f"data.extra_tables: 声明的表 {name!r} 在 {root} 不存在或零行"
+                        "（声明即契约，拒跑）"
+                    ]
+                )
+        return frozenset(declared)
 
     def guard_feed_routing(self) -> None:
         """装配期 feed↔标的路由校验（C-2 / 19 号 §163）。
@@ -403,6 +466,11 @@ class ComponentAssembler:
         end_ymd = _ymd(period["end"]).to_ymd()
         root = getattr(self.rt.feed, "root", None)
         if root is None:
+            # R1-1（04A 复审）：内存 Feed 无文件主库时本函数**早退**，`data_tables()`
+            # （`_declared_extra_tables` 的守卫入口）永不被调用 ⇒ 必须在此复用同一
+            # 守卫，否则 `data.extra_tables` 声明被静默忽略（「声明即契约」为假）。
+            # 未声明 ⇒ 返回空集，零行为变化；已声明 ⇒ 同一文案的 `ConfigError`。
+            self._declared_extra_tables()
             # 内存 Feed / 测试替身：无文件可指纹——**显式**标注来源（非
             # `unknown` 占位；铁律新 16 要的是"不恒空且不误导"）
             logger.info("数据指纹：内存 Feed（无文件指纹，标注 in-memory）")

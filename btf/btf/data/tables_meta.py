@@ -291,6 +291,14 @@ TABLES: dict[str, TableMeta] = {
     )
 }
 
+#: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22）：
+#: 策略可经 ctx 访问器（`index_history` / `valuation_history`）或权重注入到达、
+#: 但**不在基础表集内**的外部输入表。新增访问器（如未来 `daily_basic`）须同步扩
+#: 此常量 **与** `schemas/backtest.v1.json` 的 `enum`，否则 `extra_tables` 无法
+#: 声明（单测 T9 双向断言防两处漂移）。声明即契约：表缺失/零行 ⇒ 装配期拒跑。
+EXTRA_TABLES_ALLOWED = frozenset({"index_daily", "index_dailybasic", "index_weight"})
+
+
 # ─────────────────────────────────────────────────────────────
 # 标的路由（V3-1；M3 任务 6.3）——股票 / ETF·LOF / 指数 三表判定
 # ------------------------------------------------------------
