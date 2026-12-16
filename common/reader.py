@@ -39,15 +39,42 @@ common/reader.py — 全量库统一读取层（布局无关）
     # 迭代年度文件（需要自己控制读取时）
     for year, path in reader.iter_year_files("moneyflow"):
         ...
+
+    # 财务四表 PIT 读取（REQ-20261215-01；as_of 必填、决策时点口径）
+    df = reader.read_financial_pit("fina_indicator", "000001.SZ", "20260430",
+                                   fields=["end_date", "ann_date", "available_at", "roe_waa"])
+
+财务 PIT 读取口径（REQ-20261215-01，机读真源见 config/tables.py §7e）
+-------------------------------------------------------------------
+- 可见性唯一判据 `available_at <= as_of`（as_of 为决策时点、必填）；
+  `available_at = ann_date + 1 交易日`，是**保守近似、非严格 bitemporal**（全库无 ingest_ts）。
+- 财务四表按报告期 end_date 分区，只读 as_of 当年会漏掉跨年年报；本入口回看
+  `lookback_months`（默认 15）个月，区间内缺年文件 fail-loud（PITPartitionMissingError）。
+- `fina_indicator` 为**单版本存量**（keep_first_nonnull 先写入版），历史修订不可回放；
+  三表按 `(ts_code, end_date, report_type)` 取最新 `ann_date`，同公告日取 `update_flag` 数值大者。
+- 负滞后行默认排除；登记于 `config.NEGATIVE_LAG_EXCEPTIONS`（恰 3 行），
+  `include_exceptions=True` 时追加返回；未登记负滞后/空 ann_date 走 stderr 告警，不静默剔除。
 """
 
+import bisect
 import os
+import re
 import sys
+from datetime import datetime
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from common.parquet_store import list_parquet_files
-from config import MARKET_DATA_DIR
+from config import (
+    DEFAULT_LOOKBACK_MONTHS,
+    FINANCIAL_PIT_PARTITION_START,
+    FINANCIAL_PIT_TABLES,
+    MARKET_DATA_DIR,
+    NEGATIVE_LAG_EXCEPTIONS,
+    PIT_DEDUPE,
+    TABLE_DATE_COL,
+)
 
 # 布局探测结果缓存 {(root, table): layout}
 _LAYOUT_CACHE = {}
@@ -517,6 +544,24 @@ def _read_one_manual(path, columns=None, flt=None):
     return df
 
 
+def _guard_financial_range(table, start_date, end_date, date_col):
+    """财务表区间读取守卫（REQ-20261215-01）。
+
+    财务四表按 end_date 分区；若调用方按默认 date_col='trade_date' 传区间，
+    by_year 路径的谓词下推会因缺列失败并降级为内存筛选，内存筛选又跳过缺失列，
+    最终静默返回该标的全历史。此处入口拦截，要求改用 read_financial_pit 或显式
+    传 date_col='end_date'（显式时维持既有行为）。
+    """
+    if table in FINANCIAL_PIT_TABLES and (start_date is not None or end_date is not None):
+        expected = TABLE_DATE_COL.get(table, "end_date")
+        if date_col != expected:
+            raise ValueError(
+                f"{table} 为按 {expected} 分区的财务表，区间过滤请用 "
+                f"read_financial_pit(table, code, as_of=...)，或显式传 "
+                f"date_col={expected!r}；当前 date_col={date_col!r} 会产生静默全历史返回"
+            )
+
+
 def read_code(
     table,
     code,
@@ -541,6 +586,7 @@ def read_code(
     返回:
         DataFrame（按日期升序；无数据返回空 DataFrame）
     """
+    _guard_financial_range(table, start_date, end_date, date_col)
     layout = detect_layout(table, root=root)
     d = table_dir(table, root)
 
@@ -593,6 +639,7 @@ def read_range(
 
     by_year 布局下这是**顺序读年度文件**，比遍历数千小文件快得多。
     """
+    _guard_financial_range(table, start_date, end_date, date_col)
     layout = detect_layout(table, root=root)
     d = table_dir(table, root)
 
@@ -642,6 +689,309 @@ def _sort(df, date_col):
     if date_col in df.columns:
         df = df.sort_values(date_col).reset_index(drop=True)
     return df
+
+
+# ============================================================
+# 财务 PIT 读取（REQ-20261215-01）
+# ============================================================
+_AS_OF_RE = re.compile(r"^\d{8}$")
+_COMPUTED_PIT_COLUMNS = ("available_at", "pit_ok", "is_negative_lag", "exception_id")
+
+
+class PITPartitionMissingError(FileNotFoundError):
+    """财务 PIT 回看区间内必需的年分区文件缺失（fail-loud，不得返回空表）。"""
+
+
+class PITDataIntegrityError(ValueError):
+    """fina_indicator 同 (ts_code,end_date) 出现多行等结构性异常（不静默任取一行）。"""
+
+
+def _validate_as_of(as_of):
+    """as_of 必填：YYYYMMDD 8 位字符串且为合法日历日，否则 ValueError。"""
+    if not isinstance(as_of, str) or not _AS_OF_RE.fullmatch(as_of):
+        raise ValueError(f"as_of 必须为 YYYYMMDD 8 位字符串（决策时点，必填），收到 {as_of!r}")
+    try:
+        datetime.strptime(as_of, "%Y%m%d")
+    except ValueError:
+        raise ValueError(f"as_of 不是合法日历日: {as_of!r}") from None
+
+
+def _shift_months(yyyymmdd, months):
+    """YYYYMMDD 往前推 months 个自然月（日按目标月最大天数截断）。"""
+    y, m, d = int(yyyymmdd[:4]), int(yyyymmdd[4:6]), int(yyyymmdd[6:8])
+    total = y * 12 + (m - 1) - months
+    ny, nm0 = divmod(total, 12)
+    nm = nm0 + 1
+    if nm in (1, 3, 5, 7, 8, 10, 12):
+        last = 31
+    elif nm in (4, 6, 9, 11):
+        last = 30
+    else:
+        leap = (ny % 4 == 0 and ny % 100 != 0) or ny % 400 == 0
+        last = 29 if leap else 28
+    return f"{ny:04d}{nm:02d}{min(d, last):02d}"
+
+
+def _parse_yyyymmdd_set(values):
+    """{YYYYMMDD str: date.toordinal}，空/非法值剔除（用于 lag 与排序）。"""
+    out = {}
+    for v in values:
+        if not isinstance(v, str) or not _AS_OF_RE.fullmatch(v):
+            continue
+        try:
+            out[v] = datetime.strptime(v, "%Y%m%d").date().toordinal()
+        except ValueError:
+            continue
+    return out
+
+
+def _load_sse_open_days(root):
+    """读 {root}/metadata/trade_cal.parquet 的 SSE 开市日（升序 YYYYMMDD 字符串）。"""
+    cal_path = os.path.join(root, "metadata", "trade_cal.parquet")
+    if not os.path.exists(cal_path):
+        raise FileNotFoundError(f"财务 PIT 读取失败：缺少交易日历 {cal_path}")
+    cal = pd.read_parquet(cal_path, columns=["exchange", "cal_date", "is_open"])
+    ex = cal["exchange"].astype("string").str.strip()
+    cd = cal["cal_date"].astype("string").str.strip()
+    op = pd.to_numeric(cal["is_open"], errors="coerce").fillna(0).astype(int)
+    days = sorted(set(cd[(ex == "SSE") & (op == 1)].dropna().tolist()))
+    if not days:
+        raise FileNotFoundError(f"财务 PIT 读取失败：交易日历无 SSE 开市日 {cal_path}")
+    return days
+
+
+def _financial_pit_frame(
+    table,
+    code,
+    as_of,
+    fields=None,
+    *,
+    report_type="1",
+    lookback_months=DEFAULT_LOOKBACK_MONTHS,
+    include_exceptions=False,
+    root=None,
+):
+    """财务 PIT 读取共用实现（read_financial_pit 与 factor_value 批量构建共用）。
+
+    code=None 为内部批量分支（构建全市场因子用）；其余校验/口径与单标的完全一致。
+    """
+    if not isinstance(table, str) or table not in FINANCIAL_PIT_TABLES:
+        raise ValueError(
+            f"read_financial_pit: 不支持的 table={table!r}，仅支持 {FINANCIAL_PIT_TABLES}"
+        )
+    _validate_as_of(as_of)
+    if code is not None and (not isinstance(code, str) or not code.strip()):
+        raise ValueError("read_financial_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    if (
+        isinstance(lookback_months, bool)
+        or not isinstance(lookback_months, int)
+        or lookback_months <= 0
+    ):
+        raise ValueError(f"lookback_months 必须为正整数，收到 {lookback_months!r}")
+    if not isinstance(report_type, str) or not report_type.strip():
+        raise ValueError(f"report_type 必须是非空字符串，收到 {report_type!r}")
+    rt = report_type.strip()
+    if fields is not None and (
+        not isinstance(fields, (list, tuple)) or not all(isinstance(x, str) for x in fields)
+    ):
+        raise ValueError("fields 必须为 None 或字符串列表/元组")
+
+    root = root or MARKET_DATA_DIR
+    cutoff = _shift_months(as_of, lookback_months)
+    start_year = FINANCIAL_PIT_PARTITION_START[table]
+    years = range(max(int(cutoff[:4]), start_year), int(as_of[:4]) + 1)
+    tdir = os.path.join(root, table)
+    paths = []
+    for year in years:
+        p = os.path.join(tdir, f"{year}.parquet")
+        if not os.path.exists(p):
+            raise PITPartitionMissingError(
+                f"财务 PIT 读取失败：{table} 缺少年分区 {year}（{p}）；"
+                f"as_of={as_of}，lookback_months={lookback_months}，cutoff={cutoff}"
+            )
+        paths.append(p)
+
+    open_days = _load_sse_open_days(root)
+
+    schema_cols = set()
+    for p in paths:
+        schema_cols.update(pq.read_schema(p).names)
+
+    meta_cols = []
+    for c in (*PIT_DEDUPE[table]["key"], *PIT_DEDUPE[table]["latest_by"]):
+        if c not in ("ts_code", "end_date", "ann_date") and c not in meta_cols:
+            meta_cols.append(c)
+    required = ["ts_code", "ann_date", "end_date", *meta_cols]
+    missing_meta = [c for c in required if c not in schema_cols]
+    if missing_meta:
+        raise ValueError(f"read_financial_pit: {table} 年分区缺少必需列 {missing_meta}")
+
+    req_fields = list(fields) if fields is not None else []
+    unknown = [c for c in req_fields if c not in schema_cols and c not in _COMPUTED_PIT_COLUMNS]
+    if unknown:
+        raise ValueError(
+            f"read_financial_pit: {table} 不存在请求列 {sorted(set(unknown))}"
+            f"（可用列 {len(schema_cols)} 列）"
+        )
+    extra_fields = []
+    for c in req_fields:
+        if c in ("ts_code", "ann_date", "end_date") or c in meta_cols:
+            continue
+        if c in _COMPUTED_PIT_COLUMNS:
+            continue
+        if c not in extra_fields:
+            extra_fields.append(c)
+
+    read_cols = list(dict.fromkeys(["ts_code", "ann_date", "end_date", *meta_cols, *extra_fields]))
+    frames = [pd.read_parquet(p, columns=read_cols) for p in paths]
+    df = pd.concat(frames, ignore_index=True)
+
+    # 字符串列统一转 nullable "string" 并 strip（空串视作 NA）
+    for c in list(df.columns):
+        s = df[c]
+        if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
+            cleaned = s.astype("string").str.strip()
+            df[c] = cleaned.mask(cleaned == "", pd.NA)
+
+    if code is not None:
+        df = df[df["ts_code"] == code.strip()]
+    df = df[df["end_date"].notna() & (df["end_date"] >= cutoff)].reset_index(drop=True)
+
+    ann_ord_map = _parse_yyyymmdd_set(pd.unique(df["ann_date"].dropna()))
+    end_ord_map = _parse_yyyymmdd_set(pd.unique(df["end_date"].dropna()))
+    ann_ord = df["ann_date"].map(ann_ord_map).astype("float64")
+    end_ord = df["end_date"].map(end_ord_map).astype("float64")
+    valid_ann = df["ann_date"].isin(list(ann_ord_map))
+    valid_end = df["end_date"].isin(list(end_ord_map))
+    lag = ann_ord - end_ord
+    is_negative_lag = (lag < 0).astype(bool)
+
+    avail_map = {}
+    for k in ann_ord_map:
+        pos = bisect.bisect_right(open_days, k)
+        avail_map[k] = open_days[pos] if pos < len(open_days) else None
+    available_at = df["ann_date"].map(avail_map).astype("string")
+    pit_ok = (valid_ann & valid_end & (~is_negative_lag) & available_at.notna()).astype(bool)
+
+    bad_ann = df[~valid_ann]
+    if len(bad_ann):
+        samples = bad_ann[["ts_code", "end_date", "ann_date"]].head(5).to_dict("records")
+        print(
+            f"[common.reader] 财务 PIT {table}: {len(bad_ann)} 行 ann_date 为空/非法"
+            f"（pit_ok=False，不用 end_date 兜底）样本={samples}",
+            file=sys.stderr,
+        )
+
+    exc_registry = {
+        (e["table"], e["ts_code"], e["end_date"], e["ann_date"], int(e["lag_days"])): e[
+            "exception_id"
+        ]
+        for e in NEGATIVE_LAG_EXCEPTIONS
+    }
+    exception_ids = pd.Series([None] * len(df), index=df.index, dtype=object)
+    unregistered = []
+    for i in df.index[is_negative_lag]:
+        key = (
+            table,
+            str(df.at[i, "ts_code"]),
+            str(df.at[i, "end_date"]),
+            str(df.at[i, "ann_date"]),
+            int(lag.at[i]),
+        )
+        eid = exc_registry.get(key)
+        if eid is None:
+            eid = f"NEG_LAG_{key[1]}_{key[2]}"
+            unregistered.append(key)
+        exception_ids.at[i] = eid
+    if unregistered:
+        print(
+            f"[common.reader] 财务 PIT unregistered negative lag {table}: {len(unregistered)} 行"
+            f"（pit_ok=False，默认排除；样本={unregistered[:5]}）",
+            file=sys.stderr,
+        )
+
+    df = df.assign(
+        available_at=available_at,
+        pit_ok=pit_ok,
+        is_negative_lag=is_negative_lag,
+        exception_id=exception_ids,
+    )
+
+    avail_le = available_at.fillna("").le(as_of)
+    visible = (pit_ok & available_at.notna() & avail_le).astype(bool)
+    normal = df[visible]
+
+    if table == "fina_indicator":
+        # 单版本存量声明：同 (ts_code,end_date) 多行属于结构性异常，fail-loud
+        dup_mask = df.duplicated(subset=["ts_code", "end_date"], keep=False)
+        if bool(dup_mask.any()):
+            dup_keys = df.loc[dup_mask, ["ts_code", "end_date"]].drop_duplicates()
+            samples = [tuple(x) for x in dup_keys.head(5).itertuples(index=False, name=None)]
+            raise PITDataIntegrityError(
+                f"fina_indicator 同 (ts_code,end_date) 重复：重复行数={int(dup_mask.sum())}，"
+                f"重复键数={len(dup_keys)}，样本键前5={samples}；单版本存量要求同键唯一，"
+                f"拒绝静默任取一行"
+            )
+        result = normal.copy()
+    else:
+        normal = normal[normal["report_type"] == rt].copy()
+        uf_num = pd.to_numeric(normal["update_flag"], errors="coerce").fillna(-1)
+        normal = normal.assign(
+            _ann_ord=normal["ann_date"].map(ann_ord_map).astype("float64"),
+            _uf_num=uf_num.astype("float64"),
+        ).sort_values(
+            ["ts_code", "end_date", "report_type", "_ann_ord", "_uf_num"], kind="mergesort"
+        )
+        normal = normal.drop_duplicates(subset=["ts_code", "end_date", "report_type"], keep="last")
+        normal = normal.drop(columns=["_ann_ord", "_uf_num"])
+        result = normal
+
+    if include_exceptions:
+        exc_mask = (~pit_ok) & available_at.notna() & avail_le
+        if table != "fina_indicator":
+            exc_mask = exc_mask & (df["report_type"] == rt)
+        result = pd.concat([result, df[exc_mask]], ignore_index=True)
+
+    out_cols = ["ts_code", "ann_date", "end_date", *meta_cols, "available_at", *extra_fields]
+    if include_exceptions:
+        out_cols += ["pit_ok", "is_negative_lag", "exception_id"]
+    result = result.sort_values(["end_date", "ann_date"], kind="mergesort").reset_index(drop=True)
+    return result[out_cols]
+
+
+def read_financial_pit(
+    table,
+    code,
+    as_of,
+    fields=None,
+    *,
+    report_type="1",
+    lookback_months=DEFAULT_LOOKBACK_MONTHS,
+    include_exceptions=False,
+    root=None,
+):
+    """财务四表 PIT 读取唯一入口（REQ-20261215-01）。
+
+    as_of 为决策时点、必填（无默认值）；可见性唯一判据 available_at <= as_of
+    （公告日 T+0 不新可见，下一交易日首次可见）。回看 lookback_months 个自然月，
+    区间内缺年文件抛 PITPartitionMissingError；fina_indicator 同键重复抛
+    PITDataIntegrityError；负滞后行默认排除，include_exceptions=True 追加返回。
+
+    返回列：基础列 ts_code/ann_date/end_date[/report_type/update_flag]/available_at，
+    再按 fields 顺序追加请求列；include_exceptions=True 末尾追加 pit_ok/is_negative_lag/exception_id。
+    """
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("read_financial_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    return _financial_pit_frame(
+        table,
+        code.strip(),
+        as_of,
+        fields=fields,
+        report_type=report_type,
+        lookback_months=lookback_months,
+        include_exceptions=include_exceptions,
+        root=root,
+    )
 
 
 # ============================================================

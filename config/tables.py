@@ -621,3 +621,90 @@ DB_AUDIT_UPSTREAM_DUP = {
     #   不删、不压行：计数仍全量可见，只是判定从 ⚠ 降为 ℹ。
     "bc_otcqt",
 }
+
+# ============================================================
+# 7e. 财务 PIT 口径机读真源（REQ-20261215-01，2026-12-16）
+# ============================================================
+# 口径：available_at = ann_date + 1 交易日（保守近似，非严格 bitemporal，全库无 ingest_ts）；
+#   as_of 为决策时点，可见性唯一判据 available_at <= as_of（公告日 T+0 不新可见）。
+# fina_indicator 为单版本存量（keep_first_nonnull 先写入版），历史修订不可回放；
+#   三表为多版本（report_type + update_flag），按最新 ann_date 选取。
+FINANCIAL_PIT_TABLES = ("income", "balancesheet", "cashflow", "fina_indicator")
+
+#: 各表首年分区号（主库实测：income/balancesheet/fina_indicator 1990 起，cashflow 2001 起）；
+#: 用于「回看区间缺年文件」判定：仅早于首年的缺失可跳过，区间内缺失一律 PITPartitionMissingError。
+FINANCIAL_PIT_PARTITION_START = {
+    "income": 1990,
+    "balancesheet": 1990,
+    "cashflow": 2001,
+    "fina_indicator": 1990,
+}
+
+AS_OF_SEMANTICS = "decision_time"
+AVAILABLE_AT_RULE = "ann_date+1_trading_day"
+DEFAULT_LOOKBACK_MONTHS = 15
+
+#: 每报告期去重键与版本选取；fina_indicator 为单版本存量（无 latest_by 选取）。
+PIT_DEDUPE = {
+    "income": {
+        "key": ["ts_code", "end_date", "report_type"],
+        "latest_by": ["ann_date", "update_flag"],
+        "default_report_type": "1",
+    },
+    "balancesheet": {
+        "key": ["ts_code", "end_date", "report_type"],
+        "latest_by": ["ann_date", "update_flag"],
+        "default_report_type": "1",
+    },
+    "cashflow": {
+        "key": ["ts_code", "end_date", "report_type"],
+        "latest_by": ["ann_date", "update_flag"],
+        "default_report_type": "1",
+    },
+    "fina_indicator": {
+        "key": ["ts_code", "end_date"],
+        "latest_by": [],
+        "default_report_type": None,
+    },
+}
+
+REVISION_POLICY = {
+    "fina_indicator": "single_version_first_written_revisions_unrecoverable",
+    "income": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
+    "balancesheet": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
+    "cashflow": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
+}
+
+#: 负滞后 known_exception：与 S2 manifest L200-225 逐位一致，恰 3 行；仅追加。
+NEGATIVE_LAG_EXCEPTIONS = (
+    {
+        "table": "income",
+        "ts_code": "920185.BJ",
+        "end_date": "20120930",
+        "ann_date": "20120119",
+        "lag_days": -255,
+        "exception_id": "NEG_LAG_920185.BJ_20120930",
+        "reason": "源端公告日早于报告期（错位待复核）",
+        "status": "known_exception",
+    },
+    {
+        "table": "balancesheet",
+        "ts_code": "920185.BJ",
+        "end_date": "20120930",
+        "ann_date": "20120119",
+        "lag_days": -255,
+        "exception_id": "NEG_LAG_920185.BJ_20120930",
+        "reason": "源端公告日早于报告期（错位待复核）",
+        "status": "known_exception",
+    },
+    {
+        "table": "fina_indicator",
+        "ts_code": "603400.SH",
+        "end_date": "20260630",
+        "ann_date": "20260422",
+        "lag_days": -69,
+        "exception_id": "NEG_LAG_603400.SH_20260630",
+        "reason": "源端公告日早于报告期（错位待复核）",
+        "status": "known_exception",
+    },
+)

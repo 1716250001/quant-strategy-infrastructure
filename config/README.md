@@ -13,8 +13,8 @@
 | 文件 | 作用 |
 | --- | --- |
 | `__init__.py` | 版本号唯一真源 `__version__`；聚合 re-export 全部子模块 |
-| `paths.py` | 盘符锚点派生路径：`PROJECT_DIR`/`DATA_ROOT`/`MARKET_DATA_DIR`/各表子目录；`CHICHAO_*` 环境变量可覆盖 |
-| `tables.py` | `TABLE_DATE_COL`（表→分区列，写入决策权威）、`SOURCE_START_BASELINE`、`DB_CLEAN_TARGETS`、`DB_AUDIT_PKEYS` |
+| `paths.py` | 盘符锚点派生路径：`PROJECT_DIR`/`DATA_ROOT`/`MARKET_DATA_DIR`/各表子目录、`FACTOR_VALUE_DIR`；`CHICHAO_*` 环境变量可覆盖（含 `CHICHAO_FACTOR_VALUE_DIR`） |
+| `tables.py` | `TABLE_DATE_COL`（表→分区列，写入决策权威）、`SOURCE_START_BASELINE`、`DB_CLEAN_TARGETS`、`DB_AUDIT_PKEYS`；财务 PIT 口径 `FINANCIAL_PIT_TABLES`/`PIT_DEDUPE`/`REVISION_POLICY`/`NEGATIVE_LAG_EXCEPTIONS` |
 | `daily.py` | `DAILY_UPDATE_GROUPS`（core/extend）、`DAILY_UPDATE_EXTRA`、`PERIODIC_UPDATE_TARGETS`、基金净值参数 |
 | `backfill.py` | 补数执行参数：起点、指数清单、`BACKFILL_PAGE_CONF` 分页、`BACKFILL_FLUSH_CONF` 批量落盘 |
 | `backfill_targets.py` | `BACKFILL_TARGETS` 补数目标单一字面量（豁免 ≤500 行） |
@@ -34,6 +34,7 @@
 | --- | --- | --- |
 | 路径 / 盘符锚点 | `paths.py` | `PROJECT_DIR`、`MARKET_DATA_DIR`、`ALT_DATA_DIR` |
 | 表结构（分区列 / 源端起点 / 清理目标 / 体检主键） | `tables.py` | `TABLE_DATE_COL`、`SOURCE_START_BASELINE`、`DB_CLEAN_TARGETS`、`DB_AUDIT_PKEYS` |
+| 财务 PIT 口径 | `tables.py` | `FINANCIAL_PIT_TABLES`、`FINANCIAL_PIT_PARTITION_START`、`PIT_DEDUPE`、`REVISION_POLICY`、`NEGATIVE_LAG_EXCEPTIONS`、`DEFAULT_LOOKBACK_MONTHS` |
 | 日更分组 / 周期更新 | `daily.py` | `DAILY_UPDATE_GROUPS`、`DAILY_UPDATE_EXTRA`、`PERIODIC_UPDATE_TARGETS` |
 | 补数目标 / 补数参数 | `backfill_targets.py` / `backfill.py` | `BACKFILL_TARGETS` / `BACKFILL_PAGE_CONF` |
 | 周期排班频率 | `schedule.py` | `FREQ_DAYS`、`SCHEDULE` |

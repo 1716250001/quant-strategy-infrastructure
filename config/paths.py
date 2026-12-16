@@ -33,6 +33,10 @@ TEMP_DIR = os.path.join(
 )  # 临时文件（2026-09-25 C5 修正：原"项目外一级"在 D 盘部署后落到 D:\.temp，收进项目内）
 LOG_DIR = os.path.join(PROJECT_DIR, "数据", "logs")  # 盘中监控日志
 SIGNALS_DIR = os.path.join(PROJECT_DIR, "数据", "signals")  # 盘中信号持久化
+FACTOR_VALUE_DIR = os.path.abspath(
+    os.environ.get("CHICHAO_FACTOR_VALUE_DIR")
+    or os.path.join(PROJECT_DIR, "数据", "factor_value")
+)  # 因子值库（REQ-20261215-01）；项目根数据区，不入 git、不落 D:\全量数据
 
 # 全量市场数据子目录 (market_data 下)
 META_DIR = os.path.join(
