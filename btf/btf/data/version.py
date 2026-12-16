@@ -191,6 +191,10 @@ def compute(
                 continue
             cols = [date_col, "ts_code"] if mode == "fast" else [c for c in schema_names]
             cols = [c for c in cols if c in schema_names]
+            if mode == "fast" and not cols:
+                cols = list(
+                    schema_names
+                )  # 无 date_col/ts_code 的静态表（index_classify）：回退全列抽样
             t = store.read_file(table, year=year, columns=cols or None)
             if t is None:
                 continue

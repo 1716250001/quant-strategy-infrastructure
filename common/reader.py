@@ -61,15 +61,23 @@ import os
 import re
 import sys
 from datetime import datetime
+from typing import NamedTuple
 
 import pandas as pd
 import pyarrow.parquet as pq
 
 from common.parquet_store import list_parquet_files
 from config import (
+    DAILY_BASIC_PARTITION_START,
+    DAILY_BASIC_PIT_FIELDS,
+    DAILY_BASIC_START_DATE,
+    DAILY_BASIC_TOTAL_MV_FACTOR,
     DEFAULT_LOOKBACK_MONTHS,
     FINANCIAL_PIT_PARTITION_START,
     FINANCIAL_PIT_TABLES,
+    INDUSTRY_PIT_LEVEL,
+    INDUSTRY_PIT_SW2014_OUT_MAX,
+    INDUSTRY_PIT_SWITCH_DATE,
     MARKET_DATA_DIR,
     NEGATIVE_LAG_EXCEPTIONS,
     PIT_DEDUPE,
@@ -992,6 +1000,318 @@ def read_financial_pit(
         include_exceptions=include_exceptions,
         root=root,
     )
+
+
+# ============================================================
+# 行业 / 估值 PIT 读取（REQ-20261216-01；机读真源见 config/tables.py §7f）
+# ============================================================
+def _validate_ymd(value, name):
+    """YYYYMMDD 8 位字符串且为合法日历日，否则 ValueError（文案含 name）。"""
+    if not isinstance(value, str) or not _AS_OF_RE.fullmatch(value):
+        raise ValueError(f"{name} 必须为 YYYYMMDD 8 位字符串，收到 {value!r}")
+    try:
+        datetime.strptime(value, "%Y%m%d")
+    except ValueError:
+        raise ValueError(f"{name} 不是合法日历日: {value!r}") from None
+
+
+def _is_valid_ymd(value):
+    """合法 YYYYMMDD 8 位日历日判定（不抛错）。"""
+    if not isinstance(value, str) or not _AS_OF_RE.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
+class IndustryDataError(ValueError):
+    """行业 PIT 数据配置/完整性错误（缺文件/缺列/非法日期/重复键/未分类代码）。"""
+
+
+class IndustryMatch(NamedTuple):
+    ts_code: str
+    end: str
+    index_code: str
+    industry_name: str
+    name_src: str    # "SW2014" | "SW2021"
+    n_active: int    # 当日活跃区间条数（≥1）
+    rule: str        # "single" 或消歧步骤以 "+" 连接（如 "prefer_sw2014_closed"）
+
+
+_INDUSTRY_HIST_COLUMNS = (
+    "index_code",
+    "con_code",
+    "in_date",
+    "out_date",
+    "is_new",
+    "src_tier",
+)
+_INDUSTRY_CLASSIFY_COLUMNS = ("index_code", "industry_name", "level", "src")
+
+
+def _clean_str_col(series):
+    cleaned = series.astype("string").str.strip()
+    return cleaned.mask(cleaned == "", pd.NA)
+
+
+def read_industry_pit(code, end, *, root=None):
+    """申万 L1 行业 PIT 读取（REQ-20261216-01）。
+
+    数据源 `index_member_hist`（`src_tier == 'L1'`）+ `index_classify`
+    （`level == 'L1'`，名称按 `src` 消歧）；区间半开
+    `in_date <= end < coalesce(out_date, 99999999)`（`end == out_date` 已退出）。
+    重叠按日期版本 + 确定性消歧（`prefer_sw2014_closed` / `prefer_sw2021_new` /
+    `latest_in_date` / `index_code_asc`），`rule` 显式披露。无分类/退市/未覆盖
+    → `None`。结构性异常（缺文件/缺列/非法日期/重复键/未分类代码）抛
+    `IndustryDataError`（`ValueError` 子类）。
+    """
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("read_industry_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    _validate_ymd(end, "end")
+    root = root or MARKET_DATA_DIR
+    hist_path = os.path.join(root, "index_member_hist", "index_member_hist.parquet")
+    if not os.path.exists(hist_path):
+        raise IndustryDataError(f"行业 PIT 读取失败：缺少 {hist_path}")
+    cls_path = os.path.join(root, "index_classify", "index_classify.parquet")
+    if not os.path.exists(cls_path):
+        raise IndustryDataError(f"行业 PIT 读取失败：缺少 {cls_path}")
+    try:
+        hist = pd.read_parquet(hist_path)
+        cls = pd.read_parquet(cls_path)
+    except Exception as exc:
+        raise IndustryDataError(f"行业 PIT 读取失败：文件不可读 {exc}") from exc
+
+    missing = [c for c in _INDUSTRY_HIST_COLUMNS if c not in hist.columns]
+    if missing:
+        raise IndustryDataError(
+            f"行业 PIT 读取失败：index_member_hist 缺少必需列 {missing}（文件 {hist_path}）"
+        )
+    missing = [c for c in _INDUSTRY_CLASSIFY_COLUMNS if c not in cls.columns]
+    if missing:
+        raise IndustryDataError(
+            f"行业 PIT 读取失败：index_classify 缺少必需列 {missing}（文件 {cls_path}）"
+        )
+    for c in _INDUSTRY_HIST_COLUMNS:
+        hist[c] = _clean_str_col(hist[c])
+    for c in _INDUSTRY_CLASSIFY_COLUMNS:
+        cls[c] = _clean_str_col(cls[c])
+
+    cls = cls[cls["level"] == INDUSTRY_PIT_LEVEL]
+    dup_cls = cls.duplicated(subset=["index_code", "src"], keep=False)
+    if bool(dup_cls.any()):
+        samples = [
+            tuple(x)
+            for x in cls.loc[dup_cls, ["index_code", "src"]]
+            .drop_duplicates()
+            .head(5)
+            .itertuples(index=False, name=None)
+        ]
+        raise IndustryDataError(
+            f"行业 PIT 读取失败：index_classify L1 同 (index_code,src) 重复 "
+            f"（重复行数={int(dup_cls.sum())}，样本前5={samples}）"
+        )
+    name_map = {}
+    for r in cls.itertuples(index=False):
+        if pd.isna(r.index_code) or pd.isna(r.src) or pd.isna(r.industry_name):
+            continue
+        name_map[(str(r.index_code), str(r.src))] = str(r.industry_name)
+
+    sym = code.strip()
+    hist = hist[hist["src_tier"] == INDUSTRY_PIT_LEVEL]
+    rows = hist[hist["con_code"] == sym]
+    entries = []
+    seen = set()
+    for r in rows.itertuples(index=False):
+        if pd.isna(r.index_code):
+            raise IndustryDataError(
+                f"行业 PIT 读取失败：index_member_hist index_code 为空（code={sym}）"
+            )
+        in_date = None if pd.isna(r.in_date) else str(r.in_date)
+        out_date = None if pd.isna(r.out_date) else str(r.out_date)
+        if not _is_valid_ymd(in_date):
+            raise IndustryDataError(
+                f"行业 PIT 读取失败：index_member_hist 非法 in_date={in_date!r}（code={sym}）"
+            )
+        if out_date is not None and not _is_valid_ymd(out_date):
+            raise IndustryDataError(
+                f"行业 PIT 读取失败：index_member_hist 非法 out_date={out_date!r}（code={sym}）"
+            )
+        index_code = str(r.index_code)
+        key = (index_code, sym, in_date)
+        if key in seen:
+            raise IndustryDataError(
+                f"行业 PIT 读取失败：index_member_hist 主键 (index_code,con_code,in_date) 重复 {key}"
+            )
+        seen.add(key)
+        entries.append((index_code, in_date, out_date))
+
+    active = [e for e in entries if e[1] <= end < (e[2] if e[2] is not None else "99999999")]
+    if not active:
+        return None
+    n_active = len(active)
+    if n_active == 1:
+        chosen = active[0]
+        rule = "single"
+    else:
+        cand = list(active)
+        steps = []
+        if end < INDUSTRY_PIT_SWITCH_DATE:
+            sub = [
+                e for e in cand if e[2] is not None and e[2] <= INDUSTRY_PIT_SW2014_OUT_MAX
+            ]
+            if 0 < len(sub) < len(cand):
+                cand = sub
+                steps.append("prefer_sw2014_closed")
+        else:
+            sub = [e for e in cand if e[1] >= INDUSTRY_PIT_SWITCH_DATE]
+            if 0 < len(sub) < len(cand):
+                cand = sub
+                steps.append("prefer_sw2021_new")
+        if len(cand) > 1:
+            mx = max(e[1] for e in cand)
+            sub = [e for e in cand if e[1] == mx]
+            if len(sub) < len(cand):
+                cand = sub
+                steps.append("latest_in_date")
+        if len(cand) > 1:
+            cand = sorted(cand, key=lambda e: e[0])
+            steps.append("index_code_asc")
+        chosen = cand[0]
+        if any(e[0] == chosen[0] for e in cand[1:]):
+            raise IndustryDataError(
+                f"行业 PIT 读取失败：{sym} @ {end} 重叠区间无法唯一消歧（候选 {cand}）"
+            )
+        rule = "+".join(steps)
+
+    order = (
+        ("SW2014", "SW2021") if end < INDUSTRY_PIT_SWITCH_DATE else ("SW2021", "SW2014")
+    )
+    industry_name = None
+    name_src = None
+    for src in order:
+        name = name_map.get((chosen[0], src))
+        if name is not None:
+            industry_name = name
+            name_src = src
+            break
+    if name_src is None:
+        raise IndustryDataError(
+            f"行业 PIT 读取失败：index_member_hist 引用未分类 index_code={chosen[0]!r}"
+            f"（code={sym} @ {end}）"
+        )
+    return IndustryMatch(
+        ts_code=sym,
+        end=end,
+        index_code=chosen[0],
+        industry_name=industry_name,
+        name_src=name_src,
+        n_active=n_active,
+        rule=rule,
+    )
+
+
+def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None):
+    """daily_basic 估值 PIT 读取（REQ-20261216-01）。
+
+    按 `trade_date` 年分区读取；`available_at = trade_date`（T 日 EOD 收盘后
+    可得）；字段白名单 `pe_ttm / pb / total_mv / turnover_rate`；`total_mv`
+    对外单位**元**（×10000）；缺失值保留行位（NaN），0/负值不剔除；该标的
+    无命中返回同列空表（不抛错）。缺年文件抛 `PITPartitionMissingError`，
+    缺列/非法日期/重复主键抛 `PITDataIntegrityError`。
+    """
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("read_daily_basic_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    _validate_as_of(as_of)
+    if fields is None:
+        req_fields = list(DAILY_BASIC_PIT_FIELDS)
+    else:
+        if (
+            not isinstance(fields, (list, tuple))
+            or not fields
+            or not all(isinstance(f, str) and f for f in fields)
+        ):
+            raise ValueError(
+                f"read_daily_basic_pit: fields 必须为 None 或非空字符串列表/元组"
+                f"（字段白名单 {DAILY_BASIC_PIT_FIELDS}），收到 {fields!r}"
+            )
+        unknown = [f for f in fields if f not in DAILY_BASIC_PIT_FIELDS]
+        if unknown:
+            raise ValueError(
+                f"read_daily_basic_pit: 字段 {unknown} 不在白名单 {DAILY_BASIC_PIT_FIELDS}"
+            )
+        req_fields = list(dict.fromkeys(fields))
+    if start_date is None:
+        start_date = DAILY_BASIC_START_DATE
+    else:
+        _validate_ymd(start_date, "start_date")
+        if start_date > as_of:
+            raise ValueError(
+                f"read_daily_basic_pit: start_date={start_date} 不得晚于 as_of={as_of}"
+            )
+    root = root or MARKET_DATA_DIR
+
+    years = range(max(int(start_date[:4]), DAILY_BASIC_PARTITION_START), int(as_of[:4]) + 1)
+    tdir = os.path.join(root, "daily_basic")
+    read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
+    frames = []
+    for year in years:
+        p = os.path.join(tdir, f"{year}.parquet")
+        if not os.path.exists(p):
+            raise PITPartitionMissingError(
+                f"daily_basic PIT 读取失败：缺少年分区 {year}（{p}）；"
+                f"as_of={as_of}，start_date={start_date}"
+            )
+        names = pq.read_schema(p).names
+        missing = [c for c in read_cols if c not in names]
+        if missing:
+            raise PITDataIntegrityError(
+                f"daily_basic PIT 读取失败：年分区 {year} 缺列 {missing}（{p}）"
+            )
+        frames.append(pd.read_parquet(p, columns=read_cols))
+    df = pd.concat(frames, ignore_index=True)
+    for c in ("ts_code", "trade_date"):
+        df[c] = _clean_str_col(df[c])
+
+    sym = code.strip()
+    df = df[df["ts_code"] == sym].reset_index(drop=True)
+    if len(df):
+        invalid = ~df["trade_date"].map(_is_valid_ymd)
+        if bool(invalid.any()):
+            samples = df.loc[invalid, ["ts_code", "trade_date"]].head(5).to_dict("records")
+            raise PITDataIntegrityError(
+                f"daily_basic PIT 读取失败：{sym} 存在非法 trade_date {int(invalid.sum())} 行，"
+                f"样本={samples}"
+            )
+        dup_mask = df.duplicated(subset=["ts_code", "trade_date"], keep=False)
+        if bool(dup_mask.any()):
+            samples = [
+                tuple(x)
+                for x in df.loc[dup_mask, ["ts_code", "trade_date"]]
+                .drop_duplicates()
+                .head(5)
+                .itertuples(index=False, name=None)
+            ]
+            raise PITDataIntegrityError(
+                f"daily_basic PIT 读取失败：{sym} 存在重复 (ts_code,trade_date)"
+                f"（重复行数={int(dup_mask.sum())}，样本键前5={samples}）"
+            )
+    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(
+        drop=True
+    )
+
+    out = df[["ts_code", "trade_date"]].copy()
+    out["available_at"] = df["trade_date"].astype("string")
+    for f in req_fields:
+        vals = pd.to_numeric(df[f], errors="coerce").astype("float64")
+        if f == "total_mv":
+            vals = vals * DAILY_BASIC_TOTAL_MV_FACTOR
+        out[f] = vals
+    for c in ("ts_code", "trade_date", "available_at"):
+        out[c] = out[c].astype("string")
+    out = out.sort_values("trade_date", kind="mergesort").reset_index(drop=True)
+    return out[["ts_code", "trade_date", "available_at", *req_fields]]
 
 
 # ============================================================

@@ -40,8 +40,9 @@ class TestTablesMeta:
         `tests/unit/test_fund_adj_rc04.py::test_registered_and_19_tables` 覆盖。
         """
         # RC-04：19；**CL-2-H/R32′（2026-10-07）**：20（+`fund_div`，ADR-20）；
-        # **D-1（19 号 §255）**：21（+`fund_basic`，CC-2 基金档位判定）
-        assert len(TABLES) == 21
+        # **D-1（19 号 §255）**：21（+`fund_basic`，CC-2 基金档位判定）；
+        # **REQ-20261216-01（2026-12-16）**：24（+`income`/`index_member_hist`/`index_classify`）
+        assert len(TABLES) == 24
         for required in (
             "daily",
             "adj_factor",
@@ -63,6 +64,9 @@ class TestTablesMeta:
             "etf_limit",
             "fund_adj",
             "fund_basic",
+            "income",
+            "index_member_hist",
+            "index_classify",
         ):
             assert required in TABLES, f"核心表缺失: {required}"
 

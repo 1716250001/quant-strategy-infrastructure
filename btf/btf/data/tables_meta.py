@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""18 张核心表元数据登记（05 §9.4 数据字典的数字化）。
+"""24 张核心表元数据登记（05 §9.4 数据字典的数字化）。
 
 口径与架构文档一致（含终审勘误：E3 etf_limit=2019-06-26、E4 moneyflow=2008-01-02）；
 主键/起点与 db_schema.json 快照对齐。单位换算在此声明、由 Feed 落地（1.4 契约）。
@@ -36,7 +36,7 @@ class TableMeta:
 
     name: str
     layout: Layout
-    date_col: str  # 主时间列（YYYYMMDD 字符串）
+    date_col: str | None  # 主时间列（YYYYMMDD 字符串；None=无日期列静态表）
     start: str | None  # 实测数据起点（YYYYMMDD；None=静态表）
     pk: tuple[str, ...]  # 逻辑去重主键
     conversions: tuple[UnitConversion, ...] = ()
@@ -194,6 +194,37 @@ FINA_INDICATOR = TableMeta(
     pk=("ts_code", "end_date"),
     note="财务指标；ROE_WAA（年报缓存口径，PIT 按 ann_date）",
 )
+#: **T-22 `income`**（REQ-20261216-01）：利润表，`revenue_yoy` 因子源表 /
+#: `ctx.fundamental_history` 数据源（PIT 按 `ann_date`，多版本按 `report_type`
+#: + `update_flag` 选取）。主键与 `config.DB_AUDIT_PKEYS["income"]` 一致。
+INCOME = TableMeta(
+    name="income",
+    layout=Layout.BY_YEAR,
+    date_col="end_date",
+    start="19901231",
+    pk=("ts_code", "end_date", "report_type", "update_flag"),
+    note="利润表；revenue_yoy 源表 / fundamental_history（PIT 按 ann_date）",
+)
+#: **T-23 `index_member_hist`**（REQ-20261216-01）：申万历史成分区间（L1/L2/L3）；
+#: 行业 PIT 源（半开区间 `[in_date, coalesce(out_date, 99999999))`）。
+INDEX_MEMBER_HIST = TableMeta(
+    name="index_member_hist",
+    layout=Layout.SINGLE,
+    date_col="in_date",
+    start="19901210",
+    pk=("index_code", "con_code", "in_date"),
+    note="申万历史成分区间；行业 PIT 源（L1，半开区间）",
+)
+#: **T-24 `index_classify`**（REQ-20261216-01）：申万分类映射（静态表，无日期列）；
+#: 行业名称按 `src`（SW2014/SW2021）消歧。`date_col=None`：fast 档指纹走全列回退。
+INDEX_CLASSIFY = TableMeta(
+    name="index_classify",
+    layout=Layout.SINGLE,
+    date_col=None,
+    start=None,
+    pk=("index_code", "level", "src"),
+    note="申万分类映射（静态表，无日期列；按 src 消歧）",
+)
 FX_DAILY = TableMeta(
     name="fx_daily",
     layout=Layout.BY_YEAR,
@@ -262,8 +293,9 @@ FUND_BASIC = TableMeta(
     note="基金列表（benchmark / fund_type）；CC-2 20% 档判定（D-1/D-3）",
 )
 
-#: 全部 21 表注册表（05 §9.4 + D-1：16 BY_YEAR / 2 SINGLE / 3 METADATA；
-#: T-20 `fund_div` 为 CL-2-H/R32′ 新增；T-21 `fund_share` 仅披露不判折算，暂不注册）
+#: 全部 24 表注册表（05 §9.4 + D-1：17 BY_YEAR / 4 SINGLE / 3 METADATA；
+#: T-20 `fund_div` 为 CL-2-H/R32′ 新增；T-22..T-24 为 REQ-20261216-01 新增
+#: `income` / `index_member_hist` / `index_classify`）
 TABLES: dict[str, TableMeta] = {
     t.name: t
     for t in (
@@ -282,6 +314,9 @@ TABLES: dict[str, TableMeta] = {
         NEW_SHARE,
         MONEYFLOW,
         FINA_INDICATOR,
+        INCOME,
+        INDEX_MEMBER_HIST,
+        INDEX_CLASSIFY,
         FX_DAILY,
         FUND_DAILY,
         ETF_LIMIT,
@@ -291,12 +326,25 @@ TABLES: dict[str, TableMeta] = {
     )
 }
 
-#: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22）：
-#: 策略可经 ctx 访问器（`index_history` / `valuation_history`）或权重注入到达、
-#: 但**不在基础表集内**的外部输入表。新增访问器（如未来 `daily_basic`）须同步扩
+#: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22；
+#: REQ-20261216-01 扩为 8 表）：
+#: 策略可经 ctx 访问器（`index_history` / `valuation_history` /
+#: `fundamental_history` / `daily_basic_history` / `industry`）或权重注入到达、
+#: 但**不在基础表集内**的外部输入表。新增访问器须同步扩
 #: 此常量 **与** `schemas/backtest.v1.json` 的 `enum`，否则 `extra_tables` 无法
 #: 声明（单测 T9 双向断言防两处漂移）。声明即契约：表缺失/零行 ⇒ 装配期拒跑。
-EXTRA_TABLES_ALLOWED = frozenset({"index_daily", "index_dailybasic", "index_weight"})
+EXTRA_TABLES_ALLOWED = frozenset(
+    {
+        "daily_basic",
+        "fina_indicator",
+        "income",
+        "index_classify",
+        "index_daily",
+        "index_dailybasic",
+        "index_member_hist",
+        "index_weight",
+    }
+)
 
 
 # ─────────────────────────────────────────────────────────────

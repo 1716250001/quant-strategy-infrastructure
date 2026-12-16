@@ -1,0 +1,262 @@
+# -*- coding: utf-8 -*-
+"""REQ-20261216-01 CF1-CF7：btf loader 与 common.reader 跨实现逐位对拍。
+
+离线用例（CF1/CF2）无 IO；真实只读用例（CF3-CF7）标 @pytest.mark.slow。
+不写 D:\\全量数据，不写真实 数据\\factor_value。
+"""
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import config
+from common import factor_value as fv
+from common import reader
+
+_BTF_ROOT = str(Path(__file__).resolve().parents[1] / "btf")
+if _BTF_ROOT not in sys.path:
+    sys.path.insert(0, _BTF_ROOT)
+
+from btf.data import daily_basic as btf_db  # noqa: E402
+from btf.data import fundamentals_pit as btf_fp  # noqa: E402
+from btf.data import industry as btf_ind  # noqa: E402
+from btf.data.tables_meta import DAILY_BASIC as BTF_DAILY_BASIC  # noqa: E402
+from btf.domain.types import TradingDate as BtfTradingDate  # noqa: E402
+
+INCOME_EXPECTED_FIELDS = {
+    "revenue",
+    "total_revenue",
+    "operate_profit",
+    "total_profit",
+    "n_income",
+    "n_income_attr_p",
+    "ebit",
+    "ebitda",
+}
+FINA_EXPECTED_FIELDS = {
+    "roe",
+    "roe_yearly",
+    "roe_waa",
+    "roe_dt",
+    "bps",
+    "or_yoy",
+    "tr_yoy",
+    "netprofit_yoy",
+    "debt_to_assets",
+}
+
+
+# ============================================================
+# CF1 / CF2：离线常量对拍
+# ============================================================
+def test_cf1_negative_lag_constants_bidirectional():
+    cfg_set = {
+        (e["table"], e["ts_code"], e["end_date"], e["ann_date"])
+        for e in config.NEGATIVE_LAG_EXCEPTIONS
+    }
+    assert len(cfg_set) == 3
+    assert btf_fp.KNOWN_NEGATIVE_LAG_EXCEPTIONS == cfg_set
+
+
+def test_cf2_constants_and_unit_conversion():
+    assert set(btf_fp.FUNDAMENTAL_FIELDS.values()) <= {"income", "fina_indicator"}
+    for field, table in btf_fp.FUNDAMENTAL_FIELDS.items():
+        if table == "income":
+            assert field in INCOME_EXPECTED_FIELDS, field
+        else:
+            assert field in FINA_EXPECTED_FIELDS, field
+    assert btf_db.DAILY_BASIC_FIELDS == config.DAILY_BASIC_PIT_FIELDS
+    assert btf_ind.INDUSTRY_PIT_LEVEL == config.INDUSTRY_PIT_LEVEL
+    assert btf_ind.INDUSTRY_PIT_SWITCH_DATE == config.INDUSTRY_PIT_SWITCH_DATE
+    assert btf_ind.INDUSTRY_PIT_SW2014_OUT_MAX == config.INDUSTRY_PIT_SW2014_OUT_MAX
+    conversions = {c.field: c.factor for c in BTF_DAILY_BASIC.conversions}
+    assert conversions.get("total_mv") == 10000.0
+    assert btf_db.UNIT_FACTORS == conversions
+    assert config.DAILY_BASIC_TOTAL_MV_FACTOR == 10000.0
+
+
+# ============================================================
+# CF3：四界点财务 PIT 对拍
+# ============================================================
+@pytest.mark.slow
+def test_cf3_fundamental_loader_matches_common_reader():
+    root = config.MARKET_DATA_DIR
+    loader = btf_fp.FundamentalPitLoader(root=Path(root))
+    lookback = (2026 - config.FINANCIAL_PIT_PARTITION_START["income"] + 1) * 12
+    for end in ("20260320", "20260321", "20260323", "20260430"):
+        pts = loader("000001.SZ", ["revenue"], end)
+        btf_map = {
+            p.end_date.to_ymd(): (
+                p.available_at,
+                None if p.values["revenue"] is None else float(p.values["revenue"]),
+            )
+            for p in pts
+        }
+        df = reader.read_financial_pit(
+            "income",
+            "000001.SZ",
+            end,
+            fields=["revenue"],
+            lookback_months=lookback,
+            root=root,
+        )
+        common_map = {
+            str(r["end_date"]): (
+                str(r["available_at"]),
+                None if pd.isna(r["revenue"]) else float(r["revenue"]),
+            )
+            for _, r in df.iterrows()
+        }
+        assert btf_map == common_map, f"income mismatch @ {end}"
+        # fina_indicator
+        fpts = loader("000001.SZ", ["roe_yearly"], end)
+        fbtf = {
+            p.end_date.to_ymd(): (
+                p.available_at,
+                None
+                if p.values["roe_yearly"] is None
+                else float(p.values["roe_yearly"]),
+            )
+            for p in fpts
+        }
+        fdf = reader.read_financial_pit(
+            "fina_indicator",
+            "000001.SZ",
+            end,
+            fields=["roe_yearly"],
+            lookback_months=lookback,
+            root=root,
+        )
+        fcommon = {
+            str(r["end_date"]): (
+                str(r["available_at"]),
+                None if pd.isna(r["roe_yearly"]) else float(r["roe_yearly"]),
+            )
+            for _, r in fdf.iterrows()
+        }
+        assert fbtf == fcommon, f"fina_indicator mismatch @ {end}"
+        # 2025 年报可见性边界
+        if end in ("20260320", "20260321"):
+            assert "20251231" not in btf_map
+            assert "20251231" not in fbtf
+        else:
+            assert btf_map["20251231"][0] == "20260323"
+            assert fbtf["20251231"][0] == "20260323"
+
+
+# ============================================================
+# CF4：3 行负滞后
+# ============================================================
+@pytest.mark.slow
+def test_cf4_real_negative_lag_rows():
+    loader = btf_fp.FundamentalPitLoader(root=Path(config.MARKET_DATA_DIR))
+    pts = loader("920185.BJ", ["revenue"], "20231231")
+    by_end = {p.end_date.to_ymd(): p for p in pts}
+    # 已登记负滞后行（ann_date=20120119）被排除；正常行（20121219）仍可见
+    assert "20120930" in by_end
+    assert by_end["20120930"].available_at == "20121220"
+    assert by_end["20120930"].values["revenue"] == pytest.approx(558_529_700.0)
+
+    fpts = loader("603400.SH", ["roe_yearly"], "20261231")
+    assert all(p.end_date.to_ymd() != "20260630" for p in fpts)
+
+
+# ============================================================
+# CF5：revenue_yoy 抽样对拍 + 真实产物（缺失 skip 待 M3）
+# ============================================================
+@pytest.mark.slow
+def test_cf5_real_revenue_yoy_sampling_and_product():
+    root = config.MARKET_DATA_DIR
+    loader = btf_fp.FundamentalPitLoader(root=Path(root))
+    pts = loader("000001.SZ", ["revenue"], "20260430")
+    by_end = {p.end_date.to_ymd(): p for p in pts}
+    rev25 = float(by_end["20251231"].values["revenue"])
+    rev24 = float(by_end["20241231"].values["revenue"])
+    yoy = (rev25 - rev24) / abs(rev24) * 100.0
+    assert yoy == pytest.approx(-10.3977640683, abs=1e-9)
+
+    or_df = reader.read_financial_pit(
+        "fina_indicator", "000001.SZ", "20260430", fields=["or_yoy"], root=root
+    )
+    or_row = or_df[or_df["end_date"] == "20251231"].iloc[0]
+    assert abs(float(or_row["or_yoy"]) - yoy) <= 0.0001  # 仅披露对照，不混用
+
+    prod = (
+        Path(config.FACTOR_VALUE_DIR)
+        / "factor_name=revenue_yoy"
+        / "factor_version=revenue_yoy.v1"
+    )
+    if not (prod / "_manifest.json").exists():
+        pytest.skip("真实 revenue_yoy.v1 产物缺失（待 M3 总控落盘）")
+    df = fv.load_factor_value(
+        "revenue_yoy",
+        "revenue_yoy.v1",
+        "20260323",
+        symbols=["000001.SZ"],
+        latest_per_sym=False,
+    )
+    row25 = df[df["value_dt"] == "20251231"].iloc[0]
+    assert float(row25["value"]) == yoy  # 逐位相等
+    assert str(row25["available_at"]) == "20260323"
+
+
+# ============================================================
+# CF6：行业 btf loader vs common.reader
+# ============================================================
+@pytest.mark.slow
+def test_cf6_industry_loader_matches_reader():
+    root = config.MARKET_DATA_DIR
+    loader = btf_ind.IndustryLoader(root=Path(root))
+    cases = (
+        ("000001.SZ", "20140220"),
+        ("000001.SZ", "20140221"),
+        ("000005.SZ", "20100630"),
+        ("000005.SZ", "20180629"),
+        ("000005.SZ", "20220630"),
+        ("000005.SZ", "20240425"),
+        ("000059.SZ", "20201231"),
+        ("000059.SZ", "20220104"),
+    )
+    for sym, end in cases:
+        match = reader.read_industry_pit(sym, end, root=root)
+        name = loader(sym, BtfTradingDate.from_ymd(end))
+        if match is None:
+            assert name is None, (sym, end)
+        else:
+            assert name == match.industry_name, (sym, end)
+
+
+# ============================================================
+# CF7：daily_basic btf loader vs common.reader
+# ============================================================
+@pytest.mark.slow
+def test_cf7_daily_basic_loader_matches_reader():
+    root = config.MARKET_DATA_DIR
+    loader = btf_db.DailyBasicLoader(root=Path(root))
+    fields = ["pe_ttm", "pb", "total_mv", "turnover_rate"]
+    df = reader.read_daily_basic_pit("000001.SZ", "20261216", fields=fields, root=root)
+    last = df.iloc[-1]
+    assert str(last["trade_date"]) == "20261216"
+    for field in fields:
+        dates, values = loader("000001.SZ", field)
+        idx = {d.to_ymd(): i for i, d in enumerate(dates)}["20261216"]
+        assert values[idx] == pytest.approx(float(last[field]), rel=1e-12)
+
+    # ETF：btf (( ), ()) vs common 空 DataFrame
+    assert loader("510300.SH", "pe_ttm") == ((), ())
+    df_etf = reader.read_daily_basic_pit("510300.SH", "20261216", fields=fields, root=root)
+    assert df_etf.empty
+
+    # pe_ttm 空值点两侧均 None/NaN（行位保留）：000002.SZ @20261216
+    df2 = reader.read_daily_basic_pit(
+        "000002.SZ", "20261216", fields=["pe_ttm", "pb"], root=root
+    )
+    rows = df2[df2["trade_date"] == "20261216"]
+    assert len(rows) == 1
+    assert pd.isna(rows.iloc[0]["pe_ttm"])
+    assert pd.notna(rows.iloc[0]["pb"])
+    d2, v2 = loader("000002.SZ", "pe_ttm")
+    i2 = {d.to_ymd(): i for i, d in enumerate(d2)}["20261216"]
+    assert v2[i2] is None

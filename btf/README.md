@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1425 项（l1–l5 + smoke 五层）
+├─ tests/            1490 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -87,13 +87,17 @@ run:
   - 宇宙里有 ETF/LOF/指数却用了 `tushare_parquet` ⇒ **装配期直接 `ConfigError`**（不静默跑出 0 交易日）
 - **ETF 场景必需 `metadata/fund_basic.parquet`**（`fund_type`／`benchmark` 供 CC-2 判定涨跌幅档位）；**缺表即 fail-closed 拒跑**。
 - **外部输入表纳入指纹（`data.extra_tables`）**：策略经 `ctx.index_history` /
-  `ctx.valuation_history` 读取的 `index_daily` / `index_dailybasic` 默认**不在**
+  `ctx.valuation_history` / `ctx.fundamental_history` / `ctx.daily_basic_history` /
+  `ctx.industry` 读取的 `index_daily` / `index_dailybasic` / `daily_basic` /
+  `fina_indicator` / `income` / `index_classify` / `index_member_hist` 默认**不在**
   `data_version` 表集内——需在配置显式声明，如 `data.extra_tables: [index_daily]`。
-  白名单仅三表（`index_daily` / `index_dailybasic` / `index_weight`，真源
-  `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源）；
+  白名单为八表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
+  `index_daily` / `index_dailybasic` / `index_member_hist` / `index_weight`，真源
+  `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源；
+  REQ-20261216-01 由三表扩为八表）；
   **声明即契约**：表缺失或零行 ⇒ 装配期 `ConfigError`（内存 Feed 同样拒跑）。
   `universe.source=index` 时 `index_weight` **自动**纳入，无需声明
-  （REQ-20261213-02）。
+  （REQ-20261213-02）；新表不入 `anchor_date` 水位（`_PRICE_TABLES` 不变）。
 
 ---
 
@@ -261,3 +265,46 @@ class ReplicateWeighted(StrategyBase):
   **口径边界**（R1）：存在性/行数按**全表**校验，指纹按**区间年份**取样（声明表
   仅区间外有数据时指纹贡献 0 行、不报错）；`persist=False`（网格/内存回测）不计算
   指纹 ⇒ `extra_tables` 声明在该路径**不校验**（落盘路径与内存 Feed 均 fail-closed）。
+
+---
+
+## 12. 基本面 / 估值 / 行业访问器（策略层只读）
+
+REQ-20261216-01 新增三个只读访问器，守卫与 `valuation_history` / `index_history`
+同构（未注入 loader ⇒ `RuntimeError`；`_guard_end` + `_guard_run_end`；
+`n_bars <= 0` ⇒ `[]` 不触 loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
+
+- **`ctx.fundamental_history(symbol, end, n_bars, fields)`** —— 数据源 `income` /
+  `fina_indicator`（loader `btf/data/fundamentals_pit.py`）。返回
+  `list[(end_date, {field: value|None})]`（升序、末 `n_bars` 期）；`fields` 白名单
+  真源 `FUNDAMENTAL_FIELDS`（income：revenue/total_revenue/operate_profit/
+  total_profit/n_income/n_income_attr_p/ebit/ebitda；fina_indicator：roe/roe_yearly/
+  roe_waa/roe_dt/bps/or_yoy/tr_yoy/netprofit_yoy/debt_to_assets），非白名单
+  `ValueError`。PIT：`available_at = ann_date + 1 SSE 交易日`，可见性
+  `available_at <= end`；`income` 多版本（`report_type='1'`，按 `(ann_date,
+  update_flag 数值)` 取末行）；`fina_indicator` 同 `(ts_code, end_date)` 多行
+  fail-loud；已登记负滞后行静默排除（与 config 3 行双实现对拍），未登记负滞后
+  fail-loud；缺值 `None` 保留行位；多源表合并 `available_at = max(各源)`。
+- **`ctx.daily_basic_history(symbol, end, n_bars, field="pe_ttm")`** —— 数据源
+  `daily_basic`（loader `btf/data/daily_basic.py`）。返回
+  `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
+  trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
+  `pe_ttm / pb / total_mv / turnover_rate`，**`total_mv` 单位元**（库内万元
+  ×10000，取 `tables_meta.DAILY_BASIC.conversions` 单一真源）；缺失保留
+  `(date, None)` 行位、0/负值不剔除；无该 symbol 行（ETF）→ `[]`；缺年文件/
+  缺列/重复 `trade_date`/非法日期 fail-loud。
+- **`ctx.industry(symbol, end) -> str | None`** —— 数据源 `index_member_hist`（L1）
+  + `index_classify`（loader `btf/data/industry.py`）。区间半开
+  `in_date <= end < coalesce(out_date, 99999999)`（`end == out_date` 已退出）；
+  重叠按日期版本 + 确定性消歧（`prefer_sw2014_closed` / `prefer_sw2021_new` /
+  `latest_in_date` / `index_code_asc`），发生消歧计数 `overlap_resolved_count`
+  且首次 `logger.warning` 披露；名称按 `src`（SW2014/SW2021）消歧；无分类/
+  未覆盖/退市 → `None`；缺文件/缺列/非法日期/重复键/未分类 code fail-loud。
+- **注入与缓存**：`runtime._run_engine` 每次 run 构造三个 loader 实例并注入
+  `Engine` → `StrategyContext`（构造零 IO；按 symbol/字段缓存原始行，二次调用
+  不增长 `load_count`）；未使用新访问器的策略/配置零额外读盘。
+- **指纹**：三访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
+  `index_classify` / `index_member_hist` 均须经 `data.extra_tables` 显式声明才
+  纳入 `data_version`（白名单八表，与 Schema `enum` 双源同源）；声明后新表也
+  **不入** `anchor_date` 水位。与 `common.reader` 的逐位对拍见
+  `代码/tests/test_pit_conformance.py`（CF1–CF7）。

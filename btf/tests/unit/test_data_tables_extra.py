@@ -66,6 +66,34 @@ def _write(table: str, root: Path, rows: int, *, year: int = 2024) -> Path:
     return path
 
 
+def _write_single(table: str, root: Path, rows: int) -> Path:
+    """按 SINGLE 布局写一个 parquet 桩（`{table}/{table}.parquet`）。"""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    folder = root / table
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{table}.parquet"
+    pq.write_table(
+        pa.table({"index_code": pa.array(["801010.SI"] * rows, type=pa.string())}),
+        path,
+    )
+    return path
+
+
+class _AssemblerRT:
+    """`compute_data_version` 所需的最小 runtime 桩（含 `_data_tables`）。"""
+
+    def __init__(self, symbols: list[str], config: dict, root: Path | None) -> None:
+        self.instruments = {s: None for s in symbols}
+        self.config = config
+        self.feed = _Feed(root)
+        self.data_fingerprint_seconds = 0.0
+
+    def _data_tables(self) -> list[str]:
+        return ComponentAssembler(self).data_tables()
+
+
 # ─────────────────────────────────────────────────────────────
 # T1/T2：既有表集逐字不变（纯股票 / ETF）
 # ─────────────────────────────────────────────────────────────
@@ -317,3 +345,101 @@ class TestAnchorDate:
 
     def test_t10c_undeclared_anchor_unchanged(self):
         assert _price_anchor({"daily": {"date_max": "20241231"}}, "20250101") == "20241231"
+
+
+# ─────────────────────────────────────────────────────────────
+# T11/T12/T13：REQ-20261216-01 新 5 表（白名单 / SINGLE 布局 / 指纹 / fast 档修复）
+# ─────────────────────────────────────────────────────────────
+NEW_TABLES = (
+    "daily_basic",
+    "fina_indicator",
+    "income",
+    "index_member_hist",
+    "index_classify",
+)
+
+
+class TestReq20261216NewTables:
+    def test_t11_new_tables_whitelisted_and_declared(self, tmp_path):
+        for name in NEW_TABLES:
+            assert name in EXTRA_TABLES_ALLOWED
+        _write("income", tmp_path, 2, year=2024)
+        _write("daily_basic", tmp_path, 2, year=2024)
+        _write("fina_indicator", tmp_path, 2, year=2024)
+        _write_single("index_member_hist", tmp_path, 2)
+        _write_single("index_classify", tmp_path, 2)
+        cfg = {"data": {"extra_tables": list(NEW_TABLES)}}
+        tables = ComponentAssembler(_rt([STOCK], cfg, tmp_path)).data_tables()
+        for name in NEW_TABLES:
+            assert name in tables
+        # 新表永不入水位（`_PRICE_TABLES` 不改）
+        for name in NEW_TABLES:
+            assert name not in _PRICE_TABLES
+        detail = {
+            "daily": {"date_max": "20241231"},
+            "income": {"date_max": "20200101"},
+            "daily_basic": {"date_max": "20200101"},
+            "index_member_hist": {"date_max": "20200101"},
+        }
+        assert _price_anchor(detail, "20250101") == "20241231"
+
+    def test_t12_compute_data_version_meta_includes_new_tables(self, tmp_path):
+        _write("daily", tmp_path, 2, year=2024)
+        _write("income", tmp_path, 2, year=2024)
+        _write("daily_basic", tmp_path, 2, year=2024)
+        _write("fina_indicator", tmp_path, 2, year=2024)
+        _write_single("index_member_hist", tmp_path, 2)
+        _write_single("index_classify", tmp_path, 2)
+        cfg = {"data": {"extra_tables": list(NEW_TABLES)}}
+        rt = _AssemblerRT([STOCK], cfg, tmp_path)
+        info = ComponentAssembler(rt).compute_data_version(
+            {"start": "2024-01-02", "end": "2024-01-05"}
+        )
+        assert info["mode"] == "meta"
+        detail = info["tables_detail"]
+        for name in NEW_TABLES:
+            assert name in info["tables"]
+            assert detail[name]["row_count"] == 2
+        # 水位只取 _PRICE_TABLES（daily）——新表不参与
+        assert info["anchor_date"] == "20240102"
+        # 未声明 extra_tables 的既有纯股票表集逐字不变（T1/T2 守卫）
+        assert ComponentAssembler(_rt([STOCK], {})).data_tables() == [
+            "adj_factor",
+            "daily",
+            "etf_limit",
+            "stk_limit",
+            "stock_basic",
+            "suspend_d",
+        ]
+
+    def test_t13_version_fast_static_table_content_sensitive(self, tmp_path):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from btf.data.version import compute
+
+        folder = tmp_path / "index_classify"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "index_classify.parquet"
+        pq.write_table(
+            pa.table(
+                {
+                    "index_code": ["801010.SI", "801020.SI"],
+                    "industry_name": ["银行", "化工"],
+                }
+            ),
+            path,
+        )
+        fp1 = compute(["index_classify"], tmp_path, mode="fast")
+        pq.write_table(
+            pa.table(
+                {
+                    "index_code": ["801010.SI", "801020.SI"],
+                    "industry_name": ["银行", "煤炭"],
+                }
+            ),
+            path,
+        )
+        fp2 = compute(["index_classify"], tmp_path, mode="fast")
+        assert fp1.tables["index_classify"].sample_hash != fp2.tables["index_classify"].sample_hash
+        fp3 = compute(["index_classify"], tmp_path, mode="fast")
+        assert fp3.tables["index_classify"].sample_hash == fp2.tables["index_classify"].sample_hash

@@ -708,3 +708,22 @@ NEGATIVE_LAG_EXCEPTIONS = (
         "status": "known_exception",
     },
 )
+
+# ============================================================
+# 7f. 估值 / 行业 / 营收增速 PIT 口径机读真源（REQ-20261216-01，2026-12-16）
+# ============================================================
+# daily_basic：T 日 EOD 收盘后可得（available_at = trade_date；on_close 可读 / on_open 当日拒）
+DAILY_BASIC_PIT_FIELDS = ("pe_ttm", "pb", "total_mv", "turnover_rate")
+DAILY_BASIC_TOTAL_MV_FACTOR = 10000.0   # 库内万元 → 对外元（与 btf tables_meta.DAILY_BASIC 契约一致）
+DAILY_BASIC_PARTITION_START = 1990     # 主库实测 37 分区 1990–2026
+DAILY_BASIC_START_DATE = "19901219"    # 表起点（与 btf tables_meta.DAILY_BASIC.start 一致）
+
+# 行业 L1 PIT（index_member_hist + index_classify；当前快照表禁止作历史源）
+INDUSTRY_PIT_LEVEL = "L1"
+INDUSTRY_PIT_SWITCH_DATE = "20211213"    # 申万2021 切换生效日（SW2021 新段判据）
+INDUSTRY_PIT_SW2014_OUT_MAX = "20211210"  # SW2014 历史段最晚 out_date 上界
+
+# 营收增速因子（revenue_yoy.v1；source_table=income）
+REVENUE_YOY_FACTOR_NAME = "revenue_yoy"
+REVENUE_YOY_FACTOR_VERSION_DEFAULT = "revenue_yoy.v1"
+REVENUE_YOY_SOURCE_FIELD = "revenue"

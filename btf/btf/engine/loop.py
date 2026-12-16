@@ -352,6 +352,12 @@ class Engine:
         valuation_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
         index_loader: Callable[[str], tuple[Sequence[TradingDate], Sequence[Bar]]] | None = None,
+        fundamental_loader: Callable[[str, Sequence[str], str], Sequence[Any]] | None = None,
+        daily_basic_loader: Callable[
+            [str, str], tuple[Sequence[TradingDate], Sequence[float | None]]
+        ]
+        | None = None,
+        industry_loader: Callable[[str, TradingDate], str | None] | None = None,
     ):
         if delisted_settlement not in ("carry", "writeoff", "writeoff_at_delist"):
             raise ValueError(
@@ -384,6 +390,12 @@ class Engine:
         #: 生命周期＝一次 run）。None ⇒ 策略调用 `ctx.index_history` 时
         #: **fail-loud**（`RuntimeError`），不静默返回空。
         self._index_loader = index_loader
+        #: **REQ-20261216-01**：策略层基本面/估值/行业访问器的 run 级装载器
+        #: （`runtime._run_engine` 构造并注入，生命周期＝一次 run）。None ⇒
+        #: 策略调用对应访问器时 **fail-loud**（`RuntimeError`）。
+        self._fundamental_loader = fundamental_loader
+        self._daily_basic_loader = daily_basic_loader
+        self._industry_loader = industry_loader
         #: 运行期填充（降级披露 + 基准日）。
         self._price_view_ref: TradingDate | None = None
         self._feed = feed
@@ -919,6 +931,9 @@ class Engine:
             history_cache=history_cache,
             valuation_loader=self._valuation_loader,
             index_loader=self._index_loader,
+            fundamental_loader=self._fundamental_loader,
+            daily_basic_loader=self._daily_basic_loader,
+            industry_loader=self._industry_loader,
         )
 
 

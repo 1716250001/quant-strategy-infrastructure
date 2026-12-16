@@ -21,6 +21,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -48,6 +49,9 @@ FACTOR_BUILDER_VERSION = "factor_value.builder.v1"
 ROE_FACTOR_NAME = "roe_yearly"
 ROE_FACTOR_VERSION_DEFAULT = "roe_yearly.v1"
 ROE_FACTOR_VERSION_RE = re.compile(r"^roe_yearly\.v\d+$")
+REVENUE_YOY_FACTOR_NAME = "revenue_yoy"
+REVENUE_YOY_FACTOR_VERSION_DEFAULT = "revenue_yoy.v1"
+REVENUE_YOY_FACTOR_VERSION_RE = re.compile(r"^revenue_yoy\.v\d+$")
 
 _TZ8 = timezone(timedelta(hours=8))
 _RE8 = re.compile(r"^\d{8}$")
@@ -68,6 +72,19 @@ class FactorValueStaleError(RuntimeError):
 
 def _non_empty_str(x):
     return isinstance(x, str) and bool(x.strip())
+
+
+def _finite_float(value):
+    """标量 → 有限 float；None/NA/不可转/NaN/inf 一律返回 None。"""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
 
 
 def _sha256_file(path):
@@ -160,6 +177,13 @@ def write_factor_value(
             raise ValueError(f"write_factor_value: {name} 必须为非空字符串，收到 {value!r}")
     if not isinstance(source_tables, dict) or not source_tables:
         raise ValueError("write_factor_value: source_tables 必须为非空 dict")
+    revision_policy = {}
+    for table in source_tables:
+        if table not in config.REVISION_POLICY:
+            raise ValueError(
+                f"write_factor_value: source_tables 含未知表 {table!r}（无 REVISION_POLICY）"
+            )
+        revision_policy[table] = config.REVISION_POLICY[table]
     if len(df) == 0:
         raise ValueError("write_factor_value: df 为空，拒绝写入空因子产物")
 
@@ -230,9 +254,7 @@ def write_factor_value(
             "as_of_semantics": config.AS_OF_SEMANTICS,
             "available_at_rule": config.AVAILABLE_AT_RULE,
             "default_lookback_months": config.DEFAULT_LOOKBACK_MONTHS,
-            "revision_policy": {
-                "fina_indicator": config.REVISION_POLICY["fina_indicator"],
-            },
+            "revision_policy": revision_policy,
             "revision_history_note": "历史修订不可回放，旧快照不保留；源数据修订须同版本全量重建",
         },
         "partitions": written,
@@ -466,4 +488,146 @@ def build_roe_yearly(
         "value_dt_range": manifest["value_dt_range"],
         "available_at_range": manifest["available_at_range"],
         "out_dir": str(out_root / f"factor_name={ROE_FACTOR_NAME}" / f"factor_version={version}"),
+    }
+
+
+def build_revenue_yoy(
+    *,
+    version=REVENUE_YOY_FACTOR_VERSION_DEFAULT,
+    as_of=None,
+    market_root=None,
+    root=None,
+    force=False,
+) -> dict:
+    """构建营收增速因子 revenue_yoy（REQ-20261216-01）。
+
+    `value = (rev_t − rev_{t−1y}) / abs(rev_{t−1y}) × 100`（`income.revenue`
+    计算式）；`value_dt = end_date`；`available_at = max(两期)`；分母 ≤0 或
+    缺失、分子缺失不造行（负滞后例外经 `include_exceptions=False` 不入源集）。
+    """
+    if not isinstance(version, str) or not REVENUE_YOY_FACTOR_VERSION_RE.fullmatch(version):
+        raise ValueError(f"factor_version 必须匹配 ^revenue_yoy\\.v\\d+$，收到 {version!r}")
+    if as_of is None:
+        as_of = datetime.now(_TZ8).strftime("%Y%m%d")
+    else:
+        reader._validate_as_of(as_of)
+    market_root = market_root or config.MARKET_DATA_DIR
+    out_root = Path(root or config.FACTOR_VALUE_DIR)
+
+    if force:
+        trigger = "force"
+    else:
+        need, reason = needs_rebuild(
+            REVENUE_YOY_FACTOR_NAME, version, root=out_root, market_root=market_root
+        )
+        if not need:
+            saved_db_ver = None
+            try:
+                m = json.loads(
+                    _manifest_path(REVENUE_YOY_FACTOR_NAME, version, out_root).read_text(
+                        encoding="utf-8"
+                    )
+                )
+                saved_db_ver = m.get("db_version")
+            except Exception:
+                pass
+            return {
+                "built": False,
+                "reason": "up_to_date",
+                "factor_name": REVENUE_YOY_FACTOR_NAME,
+                "factor_version": version,
+                "db_version": saved_db_ver,
+            }
+        trigger = reason
+
+    db_version = _read_db_version(market_root)
+    signatures = compute_source_signatures(["income"], market_root=market_root)
+
+    start_year = config.FINANCIAL_PIT_PARTITION_START["income"]
+    lookback = (int(as_of[:4]) - start_year + 1) * 12
+    pit = reader._financial_pit_frame(
+        "income",
+        None,
+        as_of,
+        fields=["revenue"],
+        report_type="1",
+        lookback_months=lookback,
+        include_exceptions=False,
+        root=market_root,
+    ).reset_index(drop=True)
+
+    lookup = {}
+    for r in pit.itertuples(index=False):
+        lookup[(str(r.ts_code), str(r.end_date))] = (r.revenue, str(r.available_at))
+
+    skipped_no_prior = 0
+    skipped_missing_value = 0
+    skipped_prev_nonpositive = 0
+    rows = []
+    for r in pit.itertuples(index=False):
+        ts_code = str(r.ts_code)
+        end_date = str(r.end_date)
+        curr = _finite_float(r.revenue)
+        if curr is None:
+            skipped_missing_value += 1
+            continue
+        if len(end_date) != 8 or not end_date[:4].isdigit():
+            skipped_no_prior += 1
+            continue
+        prev_end = f"{int(end_date[:4]) - 1}{end_date[4:]}"
+        prev_row = lookup.get((ts_code, prev_end))
+        if prev_row is None:
+            skipped_no_prior += 1
+            continue
+        prev_raw, prev_avail = prev_row
+        prev = _finite_float(prev_raw)
+        if prev is None:
+            skipped_missing_value += 1
+            continue
+        if prev <= 0:
+            skipped_prev_nonpositive += 1
+            continue
+        value = (curr - prev) / abs(prev) * 100.0
+        if not math.isfinite(value):
+            skipped_missing_value += 1
+            continue
+        available_at = max(str(r.available_at), prev_avail)
+        rows.append((ts_code, end_date, available_at, value))
+
+    n = len(rows)
+    out = pd.DataFrame(
+        {
+            "factor_name": pd.Series([REVENUE_YOY_FACTOR_NAME] * n, dtype="string"),
+            "factor_version": pd.Series([version] * n, dtype="string"),
+            "sym": pd.Series([x[0] for x in rows], dtype="string"),
+            "value_dt": pd.Series([x[1] for x in rows], dtype="string"),
+            "available_at": pd.Series([x[2] for x in rows], dtype="string"),
+            "value": pd.Series([x[3] for x in rows], dtype="float64"),
+            "source_table": pd.Series(["income"] * n, dtype="string"),
+            "db_version": pd.Series([db_version] * n, dtype="string"),
+        }
+    )
+    manifest = write_factor_value(
+        out,
+        factor_name=REVENUE_YOY_FACTOR_NAME,
+        factor_version=version,
+        db_version=db_version,
+        source_tables=signatures,
+        root=out_root,
+    )
+    return {
+        "built": True,
+        "reason": trigger,
+        "factor_name": REVENUE_YOY_FACTOR_NAME,
+        "factor_version": version,
+        "rows": manifest["rows"],
+        "db_version": db_version,
+        "value_dt_range": manifest["value_dt_range"],
+        "available_at_range": manifest["available_at_range"],
+        "out_dir": str(
+            out_root / f"factor_name={REVENUE_YOY_FACTOR_NAME}" / f"factor_version={version}"
+        ),
+        "skipped_no_prior": skipped_no_prior,
+        "skipped_missing_value": skipped_missing_value,
+        "skipped_prev_nonpositive": skipped_prev_nonpositive,
     }

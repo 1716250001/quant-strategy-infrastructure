@@ -311,6 +311,9 @@ class TestCtxApiBoundary:
         "submit_order",
         "valuation_history",  # REQ-20261211-01：只读指数估值访问器
         "index_history",  # REQ-20261212-02：只读指数日线访问器
+        "fundamental_history",  # REQ-20261216-01：只读财务 PIT 访问器
+        "daily_basic_history",  # REQ-20261216-01：只读 daily_basic 估值访问器
+        "industry",  # REQ-20261216-01：只读申万 L1 行业访问器
     }
 
     def test_public_api_whitelist(self):

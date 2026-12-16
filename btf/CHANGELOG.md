@@ -7,6 +7,32 @@
 
 ### 新增（Added）
 
+- **REQ-20261216-01 Wayland PIT 特征库 + btf 基本面/行业访问器**：`StrategyContext`
+  新增三个只读访问器——`fundamental_history(symbol, end, n_bars, fields)`
+  （`income` / `fina_indicator`；`available_at = ann_date + 1 SSE 交易日`；
+  `income` 多版本按 `(ann_date, update_flag)` 取末行、`fina_indicator` 重复键
+  fail-loud；已登记负滞后静默排除、未登记负滞后 fail-loud；缺值 `None` 保留
+  行位；多源合并 `available_at = max(各源)`）、`daily_basic_history(symbol, end,
+  n_bars, field="pe_ttm")`（`available_at = trade_date`；白名单 pe_ttm/pb/
+  total_mv/turnover_rate；`total_mv` 对外单位元 ×10000；缺失保留 `(date, None)`
+  行位；ETF 空 `[]`）、`industry(symbol, end)`（`index_member_hist` L1 +
+  `index_classify`；半开区间、日期版本 + 确定性消歧并显式披露 `rule`/
+  `overlap_resolved_count`/首次 warning；无分类/退市 `None`）。守卫与
+  `valuation_history` / `index_history` 同构（未注入 loader → `RuntimeError`；
+  `_guard_end` + `_guard_run_end`；`n_bars <= 0` → `[]` 不触 loader）。新增
+  `btf/data/fundamentals_pit.py::FundamentalPitLoader`、
+  `btf/data/daily_basic.py::DailyBasicLoader`、`btf/data/industry.py::IndustryLoader`
+  （run 级单例、构造零 IO、按 symbol/字段缓存；IO 只经 `YearTableStore`），由
+  `Engine` / `runtime._run_engine` 注入。`tables_meta.TABLES` 21 → 24（新增
+  `income` / `index_member_hist` / `index_classify`；`TableMeta.date_col: str |
+  None`）；`EXTRA_TABLES_ALLOWED` 3 → 8（`daily_basic` / `fina_indicator` /
+  `income` / `index_classify` / `index_daily` / `index_dailybasic` /
+  `index_member_hist` / `index_weight`，与 Schema `enum` 双源同源）；新表不入
+  `_PRICE_TABLES` 水位；`version.compute` fast 档对无 `date_col`/`ts_code` 的
+  静态表（`index_classify`）回退全列抽样（既有表指纹逐字不变）。与
+  `common.reader` 逐位对拍见 `代码/tests/test_pit_conformance.py` CF1–CF7。
+  `btf/data/fundamentals.py` 冻结零 diff；版本不 bump（发版另定）。
+
 - **REQ-20261213-02 btf 指纹表集扩展（`index_weight` 条件纳入 + `data.extra_tables`）**：
   `data_tables()` 新增两条分支——① **仅 `run.universe.source == "index"` 宇宙**纳入
   `index_weight`（成分持仓由月末权重快照决定，快照不同必须反映到 `data_version`；
