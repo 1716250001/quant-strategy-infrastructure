@@ -538,6 +538,8 @@ def build_parser():
     p = sub.add_parser("factor-lib", help="因子库概览（全收益基准 + 风格因子）")
     p.add_argument("--no-style", action="store_true", help="不含风格因子")
     p.add_argument("--no-matrix", action="store_true", help="不打印相关矩阵")
+    p.add_argument("--dropna", action="store_true", help="旧口径：仅保留全列无缺的行")
+    p.add_argument("--min-valid", type=int, default=None, help="保留至少 N 个非缺失因子的行")
     p.set_defaults(func=cmd_factor_lib)
 
     p = sub.add_parser("fund-pool", help="公募主动权益基金池构建（清洗口径锁定版）")

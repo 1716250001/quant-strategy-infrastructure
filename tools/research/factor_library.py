@@ -91,8 +91,29 @@ def _load_micro(data_dir):
     return s[s.abs() < 0.25]
 
 
-def load_factors(style=False, data_dir=DEFAULT_DATA):
-    """返回 (因子DataFrame, 元信息dict)"""
+def load_factors(
+    style=False, data_dir=DEFAULT_DATA, *, min_valid: int = 0, dropna: bool = False
+):
+    """返回 (因子DataFrame, 元信息dict)。
+
+    合并口径（默认 outer join）
+    --------------------------
+    各因子 index 不同（含自建微盘），默认按并集 outer 拼接并保留 NaN，
+    索引升序（sort_index），由调用方自行决定 dropna 口径。
+      - min_valid=k：保留「至少有 k 个非缺失因子」的行（默认 0 = 保留全部并集行）
+      - dropna=True：等价 min_valid=len(columns)，仅保留整行无缺的行（旧行为）
+      - dropna=True 与 min_valid 同传且 min_valid 既非 0 也非列数 → ValueError
+      - min_valid 越界（<0 或 >列数）→ ValueError（按运行期实际列数校验）
+
+    坏行规则不变：_load_index/_load_micro 逐列剔除 abs(ret)>=0.25 的坏值；
+    在 outer 面板中表现为「该日该列为 NaN、日期行保留」，仅当整行无缺口径
+    （dropna=True）时该行才消失。
+
+    数据侧提示（不修数据，补数另案）
+    --------------------------------
+    自建微盘（custom_index/micro_monthly.parquet）缺每月首个交易日且止于
+    20260922，故月首与 2026-09-23 之后该列为 NaN（旧口径会整行丢弃这些日期）。
+    """
     out, meta = {}, {}
     for k, c in SIZE_FULL.items():
         s = _load_index(c, data_dir)
@@ -109,12 +130,28 @@ def load_factors(style=False, data_dir=DEFAULT_DATA):
             if s is not None:
                 out[k] = s
                 meta[k] = {"code": c, "type": "风格"}
-    f = pd.DataFrame(out).dropna()
+    f = pd.DataFrame(out)
+    if f.empty:
+        return f, meta
+    f = f.sort_index()
+    ncol = len(f.columns)
+    if dropna and min_valid not in (0, ncol):
+        raise ValueError(f"dropna=True 与 min_valid={min_valid} 冲突：应取 0 或 {ncol}")
+    if not 0 <= min_valid <= ncol:
+        raise ValueError(f"min_valid 需在 [0, {ncol}]，当前 {min_valid}")
+    k = ncol if dropna else min_valid
+    if k:
+        f = f[f.notna().sum(axis=1) >= k]
     return f, meta
 
 
 def regress(fund_ret, factors, orth=False):
-    """非正交多元回归（推荐）。orth=True 时用对称正交化（不推荐，见文档）"""
+    """非正交多元回归（推荐）。orth=True 时用对称正交化（不推荐，见文档）。
+
+    样本口径（已知保留边界）：对传入因子列 complete-case
+    （pd.concat(..., join="inner").dropna()）；传入含「微盘」列的面板会丢弃
+    微盘缺失日（缺月首日、止于 20260922）；需保留月首日请先剔除微盘列再传入。
+    """
     if orth:
         x = factors.values
         mu, sd = x.mean(0), x.std(0)
@@ -164,15 +201,34 @@ def main(argv=None):
         default=True,
         help="不打印相关矩阵，只看清单",
     )
+    ap.add_argument(
+        "--dropna", action="store_true", help="旧口径：仅保留全列无缺的行（等价 --min-valid <列数>）"
+    )
+    ap.add_argument(
+        "--min-valid",
+        type=int,
+        default=0,
+        help="保留至少 N 个非缺失因子的行（默认 0 = 保留全部并集行）",
+    )
     a = ap.parse_args(argv)
 
-    f, meta = load_factors(style=a.style)
+    try:
+        f, meta = load_factors(style=a.style, min_valid=a.min_valid, dropna=a.dropna)
+    except ValueError as e:
+        ap.error(str(e))
     if f is None or getattr(f, "empty", True):
         print("[WARN] 因子矩阵为空，请先准备基准指数与微盘指数数据")
         return None
     print(f"因子矩阵: {f.shape} | {f.index[0]} → {f.index[-1]}")
     for k, v in meta.items():
         print(f"  {k:<10} {v['code']:<18} {v['type']}")
+    miss = " ".join(f"{k}={int(v)}" for k, v in f.isna().sum().items())
+    print(f"每列缺失数: {miss}")
+    print(f"完整行数: {int(f.dropna().shape[0])} | 总行数: {len(f)}")
+    print(
+        "[提示] 微盘（自建月频）缺每月首个交易日且止于 20260922，月首/尾部为 NaN；"
+        "旧口径（整行无缺）请加 --dropna"
+    )
     if a.matrix:
         print("\n相关矩阵:")
         print(f.corr().round(3).to_string())

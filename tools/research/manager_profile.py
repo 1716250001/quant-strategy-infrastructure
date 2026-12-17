@@ -96,7 +96,12 @@ def load_factor_panel():
     if m is not None:
         f["微盘(自建)"] = m
         meta["微盘(自建)"] = "custom_index/micro_monthly"
-    return pd.DataFrame(f).dropna(), meta
+    f = pd.DataFrame(f)
+    if f.empty:
+        return f, meta
+    # outer 面板：保留 NaN（微盘(自建) 缺月首日/止于 20260922），不整行 dropna；
+    # 样本口径由 analyze() 按因子分层处理并显式计数。
+    return f.sort_index(), meta
 
 
 def load_nav(code):
@@ -142,25 +147,46 @@ def declared_benchmark(code):
 
 
 def analyze(ret, factors):
-    j = pd.concat([ret.rename("f"), factors], axis=1, join="inner").dropna()
+    """单基金风格画像分析（相关系数 / 单因子 β,R² / 多因子 OLS）。
+
+    样本口径（REQ-20261216-02）：
+      - 面板 panel = concat([ret, factors], join="inner")，不整行 dropna；
+      - cors / single：逐因子有效样本 pair = panel[["f", k]].dropna()；
+      - 多因子 OLS（betas / r2_multi / n / begin / end）：对传入因子列
+        complete-case（j = panel.dropna()）；
+      - 缺失计数显式返回：n_panel / n_dropped / nan_cols / n_by_factor；
+      - len(j) < 250 → None（语义不变）。
+    """
+    panel = pd.concat([ret.rename("f"), factors], axis=1, join="inner")
+    j = panel.dropna()
     if len(j) < 250:
         return None
     fc = list(factors.columns)
-    cors = {k: float(j["f"].corr(j[k])) for k in fc}
-    # 单因子回归（β + R²）
+    cors = {}
     single = {}
+    n_by_factor = {}
     for k in fc:
-        b = np.polyfit(j[k].values, j["f"].values, 1)
-        pred = np.polyval(b, j[k].values)
+        pair = panel[["f", k]].dropna()
+        n_by_factor[k] = len(pair)
+        cors[k] = float(pair["f"].corr(pair[k]))
+        # 单因子回归（β + R²）——逐因子有效样本
+        b = np.polyfit(pair[k].values, pair["f"].values, 1)
+        pred = np.polyval(b, pair[k].values)
         single[k] = dict(
-            beta=float(b[0]), r2=float(1 - np.var(j["f"].values - pred) / np.var(j["f"].values))
+            beta=float(b[0]),
+            r2=float(1 - np.var(pair["f"].values - pred) / np.var(pair["f"].values)),
         )
-    # 多因子（非正交，β 可解释）
+    # 多因子（非正交，β 可解释）——complete-case
     x = np.column_stack([np.ones(len(j))] + [j[k].values for k in fc])
     cf, *_ = np.linalg.lstsq(x, j["f"].values, rcond=None)
     r2m = 1 - np.var(j["f"].values - x @ cf) / np.var(j["f"].values)
+    nan_cols = [k for k in fc if panel[k].isna().any()]
     return dict(
         n=len(j),
+        n_panel=len(panel),
+        n_dropped=len(panel) - len(j),
+        nan_cols=nan_cols,
+        n_by_factor=n_by_factor,
         cors=cors,
         single=single,
         betas={k: float(cf[1 + i]) for i, k in enumerate(fc)},
@@ -296,7 +322,11 @@ def profile(code=None, manager=None, topn=8, current_only=True, min_days=250):
     for r in results:
         print("=" * 84)
         print(f"【{r['code']}】{r['name']}")
-        print(f"  任职期: {r['tenure']}   |   画像样本 {r['n']} 日 ({r['begin']} ~ {r['end']})")
+        miss = "、".join(r["nan_cols"]) if r["nan_cols"] else "无"
+        print(
+            f"  任职期: {r['tenure']}   |   画像样本 {r['n']} 日 ({r['begin']} ~ {r['end']})"
+            f" | 面板 {r['n_panel']} 日，因缺失剔除 {r['n_dropped']} 行：{miss}"
+        )
         if r["company"]:
             print(f"  所属公司: {r['company']}")
         print(f"  声明基准: {r['bench'][:70] if r['bench'] else '(无)'}")

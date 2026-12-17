@@ -29,6 +29,10 @@ def cmd_factor_lib(args):
         argv.append("--no-style")
     if args.no_matrix:
         argv.append("--no-matrix")
+    if args.dropna:
+        argv.append("--dropna")
+    if args.min_valid is not None:
+        argv += ["--min-valid", str(args.min_valid)]
     factor_main(argv)
 
 
