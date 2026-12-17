@@ -33,6 +33,10 @@ history() 调用纯内存切片——B2 月调仓 10 年 50 标的 ≈ 50 次单
 `btf/data/industry.py`）。三者守卫顺序与 `valuation_history` / `index_history`
 同构（未注入 loader → `RuntimeError` → `_guard_end` → `_guard_run_end`），
 白名单真源在各 loader（strategy 层不 import data 层）。
+
+资金流访问器（REQ-20261217-02）：`moneyflow_history()`（`moneyflow`；装载器
+`btf/data/moneyflow.py`），守卫顺序同 `daily_basic_history`；`available_at =
+trade_date`（T 日 EOD）。
 """
 
 from __future__ import annotations
@@ -121,6 +125,8 @@ class StrategyContext:
             [str, str], tuple[Sequence[TradingDate], Sequence[float | None]]
         ]
         | None = None,
+        moneyflow_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
         industry_loader: Callable[[str, TradingDate], str | None] | None = None,
     ):
         """`history_cache`（**19 号 §194 Z 转正**）：引擎注入的**跨 bar 共享**
@@ -138,7 +144,10 @@ class StrategyContext:
         `fundamental_loader` / `daily_basic_loader` / `industry_loader`
         （**REQ-20261216-01**）：run 级只读装载器（`btf/data/fundamentals_pit.py`
         / `btf/data/daily_basic.py` / `btf/data/industry.py`）；缺省 None ⇒
-        对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。"""
+        对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。
+        `moneyflow_loader`（**REQ-20261217-02**）：run 级只读装载器
+        （`btf/data/moneyflow.py`）；缺省 None ⇒ `moneyflow_history()`
+        **fail-loud**（`RuntimeError`，文案含 `moneyflow_loader`）。"""
         self._now = now
         self._portfolio = portfolio
         self._data = data
@@ -168,6 +177,7 @@ class StrategyContext:
         self._index_loader = index_loader
         self._fundamental_loader = fundamental_loader
         self._daily_basic_loader = daily_basic_loader
+        self._moneyflow_loader = moneyflow_loader
         self._industry_loader = industry_loader
 
     # ── 数据访问（只读，前视封堵）──
@@ -357,7 +367,7 @@ class StrategyContext:
         `daily_basic_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
         → `loader(symbol, field)` → `bisect_right(dates, end)` 取末 n_bars）。
         无该 symbol 行 → `[]`；行内缺值 → `(date, None)` 保留行位；0/负值不剔除；
-        field 白名单 `DAILY_BASIC_FIELDS`（pe_ttm/pb/total_mv/turnover_rate），
+        field 白名单 `DAILY_BASIC_FIELDS`（pe_ttm/pb/total_mv/turnover_rate/dv_ttm），
         非白名单 `ValueError`。
         """
         if self._daily_basic_loader is None:
@@ -367,6 +377,31 @@ class StrategyContext:
         if n_bars <= 0:
             return []
         dates, values = self._daily_basic_loader(symbol, field)
+        hi = bisect_right(dates, end)
+        lo = max(0, hi - n_bars)
+        return list(zip(dates[lo:hi], values[lo:hi], strict=True))
+
+    def moneyflow_history(
+        self, symbol: str, end: TradingDate, n_bars: int, field: str = "net_mf_amount"
+    ) -> list[tuple[TradingDate, float | None]]:
+        """截至 end 的最近 n_bars 个交易日 moneyflow 点（升序）。
+
+        `available_at = trade_date`（T 日 EOD，on_close 可读 / on_open 当日拒）。
+        守卫顺序同 `daily_basic_history`（未注入 loader → `RuntimeError` 文案含
+        `moneyflow_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
+        → `loader(symbol, field)` → `bisect_right(dates, end)` 取末 n_bars）。
+        无该 symbol 行 → `[]`；行内缺值 → `(date, None)` 保留行位；0/负值不剔除；
+        field 白名单 `MONEYFLOW_FIELDS`（18 数值列），非白名单 `ValueError`；
+        单位由 loader 按 `tables_meta.MONEYFLOW.conversions` 换算（vol→股、
+        amount→元）。
+        """
+        if self._moneyflow_loader is None:
+            raise RuntimeError("本引擎装配未注入 moneyflow_loader（moneyflow 资金流不可用）")
+        self._guard_end(end, api="moneyflow_history")
+        self._guard_run_end(end, api="moneyflow_history")
+        if n_bars <= 0:
+            return []
+        dates, values = self._moneyflow_loader(symbol, field)
         hi = bisect_right(dates, end)
         lo = max(0, hi - n_bars)
         return list(zip(dates[lo:hi], values[lo:hi], strict=True))

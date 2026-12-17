@@ -21,7 +21,7 @@ from btf.data.tables_meta import DAILY_BASIC
 
 pytestmark = [pytest.mark.l1]
 
-COLUMNS = ("ts_code", "trade_date", "pe_ttm", "pb", "total_mv", "turnover_rate")
+COLUMNS = ("ts_code", "trade_date", "pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
 
 
 def _write_year(root: Path, year: int, rows: list[dict], columns=COLUMNS) -> None:
@@ -32,7 +32,7 @@ def _write_year(root: Path, year: int, rows: list[dict], columns=COLUMNS) -> Non
     pq.write_table(pa.table(data), folder / f"{year}.parquet")
 
 
-def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0):
+def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_ttm=2.0):
     return {
         "ts_code": code,
         "trade_date": day,
@@ -40,13 +40,15 @@ def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0):
         "pb": pb,
         "total_mv": total_mv,
         "turnover_rate": turnover_rate,
+        "dv_ttm": dv_ttm,
     }
 
 
 def test_constants_and_unit_conversion():
-    assert DAILY_BASIC_FIELDS == ("pe_ttm", "pb", "total_mv", "turnover_rate")
+    assert DAILY_BASIC_FIELDS == ("pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
     assert UNIT_FACTORS == {c.field: c.factor for c in DAILY_BASIC.conversions}
     assert UNIT_FACTORS["total_mv"] == 10000.0
+    assert UNIT_FACTORS.get("dv_ttm", 1.0) == 1.0  # REQ-20261217-02：dv_ttm 不换算
 
 
 def test_construction_zero_io_and_cache_hits(tmp_path):
@@ -77,6 +79,8 @@ def test_construction_zero_io_and_cache_hits(tmp_path):
     assert pb == (0.5, -1.0)
     _, tor = loader("000001.SZ", "turnover_rate")
     assert tor == (2.0, 0.0)
+    _, dv = loader("000001.SZ", "dv_ttm")  # dv_ttm 原值不换算
+    assert dv == (2.0, 2.0)
     # 无该 symbol 行 → ((), ())
     assert loader("510300.SH", "pe_ttm") == ((), ())
 

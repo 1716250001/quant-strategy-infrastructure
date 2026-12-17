@@ -405,6 +405,8 @@ class ReportBuilder:
         assumptions: Assumptions | None = None,
         charts: tuple[str, ...] = DEFAULT_CHARTS,
         title: str | None = None,
+        *,
+        selfcheck: Mapping[str, Any] | None = None,
     ):
         self.bundle = bundle
         # 派生披露在构造期**一次性**并入（19 号 R1-5/P0-3）——放 build() 内
@@ -424,6 +426,9 @@ class ReportBuilder:
         # 构造期一次性求值——同 `_assembly_disclosures` 的幂等纪律）。
         self.voided_banner = _voided_banner(str(bundle.run_id))
         self._plotlyjs_done = False  # plotly.js 全报告只内联一次（自包含）
+        # **REQ-20261217-01（opt-in）**：自检章节（只消费 plain dict；viz 不 import
+        # analytics/experiment）。`None` ⇒ 报告与旧版逐字节一致（零回归）。
+        self.selfcheck = dict(selfcheck) if selfcheck is not None else None
 
     # ── 构建 ──
     def build(self, *, include_assumptions: bool = True) -> str:
@@ -508,6 +513,23 @@ class ReportBuilder:
                     "html": benchmark_html,
                 },
             )
+
+        # **REQ-20261217-01（opt-in）**：自检章节插入在「假设与披露」之后、
+        # 「复现说明」之前；不受 `report.sections` 过滤（opt-in 即显式要求披露）；
+        # 不含生成时刻 ⇒ 同输入逐字节幂等。
+        if self.selfcheck is not None:
+            sc_section = {
+                "id": "selfcheck",
+                "title": "回测自检（30 条上线清单）",
+                "html": self._selfcheck_html(),
+            }
+            ids = [s["id"] for s in sections]
+            if "assumptions" in ids:
+                sections.insert(ids.index("assumptions") + 1, sc_section)
+            elif "reproduce" in ids:
+                sections.insert(ids.index("reproduce"), sc_section)
+            else:
+                sections.append(sc_section)
 
         env = Environment(autoescape=True, undefined=StrictUndefined)
         template = env.from_string(_TEMPLATE)
@@ -634,8 +656,38 @@ class ReportBuilder:
             + ("".join(f"<p class='note'>{_esc(n)}</p>" for n in a.notes))
         )
 
+    def _selfcheck_html(self) -> str:
+        """自检章节（30 行固定；数据来自 app 注入的 `selfcheck_report.json` dict）。"""
+        sc = self.selfcheck or {}
+        summary = sc.get("summary") or {}
+        head = (
+            f"pass={summary.get('pass', 0)} fail={summary.get('fail', 0)} "
+            f"waived={summary.get('waived', 0)} "
+            f"not_applicable={summary.get('not_applicable', 0)} "
+            f"as_of={sc.get('as_of', '—')} price_view={sc.get('price_view', '—')}"
+        )
+        rows: list[list[Any]] = []
+        for item in sc.get("items") or []:
+            code = item.get("reason_code")
+            reason = str(item.get("reason") or "")
+            reason_text = f"[{code}] {reason}" if code else reason
+            rows.append(
+                [
+                    f"#{int(item.get('item_id', 0)):02d}",
+                    item.get("status", ""),
+                    ",".join(item.get("modes") or []),
+                    item.get("owner", ""),
+                    item.get("threshold", ""),
+                    reason_text,
+                ]
+            )
+        return f"<p class='note'>{_esc(head)}</p>" + _table(
+            rows, ["#", "状态", "形态", "负责人", "阈值/摘要", "原因"]
+        )
+
     def _reproduce_html(self) -> str:
         m = self.bundle.manifest
+
         rows = [
             ["重跑命令", f"bt run --config <config.yaml>  # run_id={m.run_id}"],
             ["config_hash", m.config_hash],

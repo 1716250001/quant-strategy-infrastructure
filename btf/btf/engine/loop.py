@@ -357,6 +357,8 @@ class Engine:
             [str, str], tuple[Sequence[TradingDate], Sequence[float | None]]
         ]
         | None = None,
+        moneyflow_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
         industry_loader: Callable[[str, TradingDate], str | None] | None = None,
     ):
         if delisted_settlement not in ("carry", "writeoff", "writeoff_at_delist"):
@@ -393,8 +395,10 @@ class Engine:
         #: **REQ-20261216-01**：策略层基本面/估值/行业访问器的 run 级装载器
         #: （`runtime._run_engine` 构造并注入，生命周期＝一次 run）。None ⇒
         #: 策略调用对应访问器时 **fail-loud**（`RuntimeError`）。
+        #: **REQ-20261217-02**：+`moneyflow_loader`（`moneyflow_history`）。
         self._fundamental_loader = fundamental_loader
         self._daily_basic_loader = daily_basic_loader
+        self._moneyflow_loader = moneyflow_loader
         self._industry_loader = industry_loader
         #: 运行期填充（降级披露 + 基准日）。
         self._price_view_ref: TradingDate | None = None
@@ -933,6 +937,7 @@ class Engine:
             index_loader=self._index_loader,
             fundamental_loader=self._fundamental_loader,
             daily_basic_loader=self._daily_basic_loader,
+            moneyflow_loader=self._moneyflow_loader,
             industry_loader=self._industry_loader,
         )
 

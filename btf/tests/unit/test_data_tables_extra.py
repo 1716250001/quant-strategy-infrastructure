@@ -200,11 +200,12 @@ class TestExtraTablesDeclared:
 # ─────────────────────────────────────────────────────────────
 class TestWhitelistRejected:
     def test_t6_unknown_table_rejected_runtime(self):
-        cfg = {"data": {"extra_tables": ["moneyflow"]}}
+        # REQ-20261217-02：moneyflow 已进白名单（9 表）；改用仍未入白名单的 new_share
+        cfg = {"data": {"extra_tables": ["new_share"]}}
         with pytest.raises(ConfigError) as exc:
             ComponentAssembler(_rt([STOCK], cfg)).data_tables()
         text = str(exc.value)
-        assert "moneyflow" in text
+        assert "new_share" in text
         assert "白名单" in text
         for name in sorted(EXTRA_TABLES_ALLOWED):
             assert name in text
@@ -244,7 +245,7 @@ class TestSchemaPath:
 
     def test_t7_unknown_rejected_by_schema(self):
         cfg = _minimal_cfg()
-        cfg["data"]["extra_tables"] = ["moneyflow"]
+        cfg["data"]["extra_tables"] = ["new_share"]
         with pytest.raises(ConfigError) as exc:
             validate(cfg)
         assert "extra_tables" in str(exc.value)

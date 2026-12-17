@@ -49,9 +49,12 @@ FACTOR_BUILDER_VERSION = "factor_value.builder.v1"
 ROE_FACTOR_NAME = "roe_yearly"
 ROE_FACTOR_VERSION_DEFAULT = "roe_yearly.v1"
 ROE_FACTOR_VERSION_RE = re.compile(r"^roe_yearly\.v\d+$")
-REVENUE_YOY_FACTOR_NAME = "revenue_yoy"
-REVENUE_YOY_FACTOR_VERSION_DEFAULT = "revenue_yoy.v1"
-REVENUE_YOY_FACTOR_VERSION_RE = re.compile(r"^revenue_yoy\.v\d+$")
+# OBS-20261217-03 / REQ-20261217-02：revenue_yoy 名称/默认版本/源字段单源
+# = config/tables.py §7f（不再双处硬编码；CF2 断言两处一致）。
+REVENUE_YOY_FACTOR_NAME = config.REVENUE_YOY_FACTOR_NAME
+REVENUE_YOY_FACTOR_VERSION_DEFAULT = config.REVENUE_YOY_FACTOR_VERSION_DEFAULT
+REVENUE_YOY_FACTOR_VERSION_RE = re.compile(rf"^{re.escape(REVENUE_YOY_FACTOR_NAME)}\.v\d+$")
+REVENUE_YOY_SOURCE_FIELD = config.REVENUE_YOY_SOURCE_FIELD
 
 _TZ8 = timezone(timedelta(hours=8))
 _RE8 = re.compile(r"^\d{8}$")
@@ -549,7 +552,7 @@ def build_revenue_yoy(
         "income",
         None,
         as_of,
-        fields=["revenue"],
+        fields=[REVENUE_YOY_SOURCE_FIELD],
         report_type="1",
         lookback_months=lookback,
         include_exceptions=False,

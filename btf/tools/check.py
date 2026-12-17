@@ -18,8 +18,9 @@
                        铁律新 15）——治"校验了但没结果/从不触发"
     9. IO 单一入口      EX-4 完全体（19 号 §9.2 / §47.4 余项 ②）：`btf/` 内
                        **只有** `data/parquet_reader.py`（实现）+ `data/core.py`
-                       （唯一消费者）可触磁盘——AST 扫描 + `--self-test` 变异性
-                       自检（注入违例必检出、合规样本不误报）
+                       （唯一消费者）可触磁盘——`--self-test` 变异性自检（注入违例
+                       必检出、合规样本不误报）+ 正式 AST 扫描（REQ-20261217-02：
+                       自检与扫描同项双跑，正式扫描不再缺席门禁）
    10. 插件边界基线     核心包 diff 必须为零（**GG-6②**，19 号 §63）：基线
                        `tools/.plugin_baseline.json` + 留痕
                        `.plugin_baseline_history.jsonl`（AA-3）；刷新必须显式
@@ -165,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         run("8/10 数据不变量校验（CC-6 + 负向对照）", [PY, "tools/check_data_quality.py"]),
         run(
             "9/10 IO 单一入口（EX-4 完全体）+ 变异性自检",
-            [PY, "tools/check_io_boundary.py", "--self-test"],
+            [PY, "tools/check_io_boundary.py", "--self-test", "--scan"],
         ),
         run("10/10 插件边界基线（契约 6；GG-6②）", [PY, "tools/check_plugin_boundary.py"]),
     ]

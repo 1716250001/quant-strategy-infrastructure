@@ -73,6 +73,7 @@ class TestCommandRegistry:
         # `bt data scan-consolidation`，ADR-20/21 号 §4.13）。
         # **HH-3（2026-10-14）**：13 → 14——新增 `adhoc`（一次性/外部脚本产物
         # 契约封装；19 号 §128，L2 复算报告 §9 待办第 6 条）。
+        # **REQ-20261217-01**：14 → 15——新增 `selfcheck`（回测 30 条上线自检）。
         assert set(COMMANDS) == {
             "config-check",
             "run",
@@ -88,6 +89,7 @@ class TestCommandRegistry:
             "validate",
             "data",
             "adhoc",
+            "selfcheck",
         }
 
     def test_each_command_has_help_and_args(self):

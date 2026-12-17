@@ -4,10 +4,10 @@
 注册表式命令表（COMMANDS：名字 → (处理器, 帮助, 参数注册器)）——新增命令
 = 表加一行，不修改 main() 分发骨架（04 §8.5 声明制在 CLI 层的同构落地）。
 
-命令族（18 号 5.9 + CLI 审查报告-20260930；D11 校正为 14 项）：
+命令族（18 号 5.9 + CLI 审查报告-20260930；D11 校正为 14 项；REQ-20261217-01 增 selfcheck → 15 项）：
     config-check   四层合并 + Schema 校验 + 脱敏摘要
     run            执行回测并落盘（--dry-run：只装配不执行）
-    report         由 RunStore 产物再生成 HTML 报告（幂等）
+    report         由 RunStore 产物再生成 HTML 报告（幂等；--selfcheck 可选注入自检章节）
     verify         R1 复核：落盘产物重算指标 vs manifest.metrics_digest
     test           运行测试层（pytest 执行器；--layer/--pattern）
     dataset        黄金集：build-golden 构建 / verify 对账 / refcalc 重算 / freeze
@@ -19,6 +19,7 @@
     cold-backup    跨版本源码冷备（委托 tools/cold_backup.py）
     runs           RunStore 下的 run 摘要清单（只读）
     show           单个 run 的 manifest + 指标摘要（只读）
+    selfcheck      回测 30 条上线自检（只读产物；输出 selfcheck_report.json；rc 0/1/2）
 
  `bt check` 与 `bt test` 的分工（审查报告 P1-2：命名相近易互相误读）：
  `check` = **提交前十项门禁**（ruff / import-linter / 冒烟 / 依赖预算 / domain
@@ -393,14 +394,33 @@ def _cmd_report(args: argparse.Namespace) -> int:
     """bt report --run <run_id>：由产物再生成 HTML 报告（幂等）。
 
     报告装配**委托 `btf.app.build_report_file`**（P2-3 第 4 组重复收敛）。
+    `--selfcheck` / `--selfcheck-report`（REQ-20261217-01，opt-in）：读取自检报告
+    注入「回测自检」章节；文件缺失/非法 ⇒ stderr + rc=2。
     """
-    from btf.app import build_report_file
+    from btf.app import (
+        build_report_file,
+        default_selfcheck_report_path,
+        load_selfcheck_report,
+    )
 
     run_id = _resolve_run_id(args)
     if run_id is None:
         return 1
+    selfcheck_path = None
+    if getattr(args, "selfcheck_report", None):
+        selfcheck_path = args.selfcheck_report
+    elif getattr(args, "selfcheck", False):
+        selfcheck_path = default_selfcheck_report_path(run_id)
+    if selfcheck_path is not None:
+        try:
+            load_selfcheck_report(selfcheck_path)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
     try:
-        out = build_report_file(run_id, out=args.out, out_dir=args.out_dir)
+        out = build_report_file(
+            run_id, out=args.out, out_dir=args.out_dir, selfcheck_path=selfcheck_path
+        )
     except FileNotFoundError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
@@ -414,6 +434,67 @@ def _args_report(p: argparse.ArgumentParser) -> None:
     g.add_argument("--latest", action="store_true", help="取最近一个 run（配合 --out-dir）")
     p.add_argument("--out", help="输出 HTML 路径（默认 run 目录/report.html）")
     p.add_argument("--out-dir", help="RunStore 根目录（默认产物目录）")
+    p.add_argument(
+        "--selfcheck",
+        action="store_true",
+        help="注入自检章节（读取 <OUTPUT_DIR>/selfcheck/<run_id>/selfcheck_report.json）",
+    )
+    p.add_argument("--selfcheck-report", help="注入指定 selfcheck_report.json（opt-in）")
+
+
+# ─────────────────────────────────────────────────────────────
+# ③b selfcheck（回测 30 条上线自检；REQ-20261217-01）
+# ─────────────────────────────────────────────────────────────
+def _cmd_selfcheck(args: argparse.Namespace) -> int:
+    """bt selfcheck --run <run_id|run_dir>：30 条上线自检（只读产物；rc 0/1/2）。"""
+    from btf.app import SelfCheckError, format_selfcheck_json, run_selfcheck
+
+    try:
+        result = run_selfcheck(
+            args.run,
+            out=args.out,
+            out_dir=args.out_dir,
+            signoff_dir=args.signoff_dir,
+            evidence_dir=args.evidence_dir,
+            ledger=args.ledger,
+            scan_roots=args.scan_root or (),
+            whitelist=args.whitelist,
+            as_of=args.as_of,
+        )
+    except (SelfCheckError, OSError) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
+    print(result["summary_text"])
+    if getattr(args, "json", False):
+        print(format_selfcheck_json(result["report"]), end="")
+    return int(result["exit_code"])
+
+
+def _args_selfcheck(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--run", required=True, help="run_id 或 run_dir（需含 manifest.json）")
+    p.add_argument(
+        "--out", help="报告输出路径（默认 <OUTPUT_DIR>/selfcheck/<run_id>/selfcheck_report.json）"
+    )
+    p.add_argument("--out-dir", help="RunStore 根目录（默认 OUTPUT_DIR/runs）")
+    p.add_argument("--signoff-dir", help="签字目录（默认 <OUTPUT_DIR>/signoff/<run_id>）")
+    p.add_argument(
+        "--evidence-dir", help="证据目录（默认 <OUTPUT_DIR>/selfcheck/<run_id>/evidence）"
+    )
+    p.add_argument(
+        "--ledger", help="台账路径（默认 <OUTPUT_DIR>/experiment_log/experiments.jsonl）"
+    )
+    p.add_argument(
+        "--scan-root",
+        action="append",
+        default=[],
+        help="追加 lint 扫描根（可重复；默认始终含仓 btf/ 与策略模块源文件）",
+    )
+    p.add_argument(
+        "--whitelist",
+        help="lint 白名单 JSON（默认 evidence/lint_whitelist.json 若存在，否则 tools/selfcheck_whitelist.json）",
+    )
+    p.add_argument("--as-of", help="YYYY-MM-DD（缺省本地当日；签字过期判定基准）")
+    p.add_argument("--json", action="store_true", help="同时向 stdout 输出完整 JSON")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1626,6 +1707,11 @@ COMMANDS: dict[str, tuple[CommandHandler, str, ArgAdder]] = {
         "一次性/外部回测脚本的产物契约封装（= python tools/adhoc_run.py；HH-3）",
         _args_adhoc,
     ),
+    "selfcheck": (
+        _cmd_selfcheck,
+        "回测 30 条上线自检（只读产物；输出 selfcheck_report.json；rc 0/1/2）",
+        _args_selfcheck,
+    ),
 }
 
 
@@ -1633,8 +1719,8 @@ def build_parser() -> argparse.ArgumentParser:
     """构建 `bt` 顶层解析器（供测试/文档守卫复用；`main` 只负责分发）。"""
     parser = argparse.ArgumentParser(
         prog="bt",
-        description="btf 回测工具（十四命令族：config-check/run/report/"
-        "verify/test/dataset/optimize/validate/data/adhoc + check/"
+        description="btf 回测工具（十五命令族：config-check/run/report/"
+        "verify/test/dataset/optimize/validate/data/adhoc/selfcheck + check/"
         "cold-backup/runs/show）",
     )
     parser.add_argument(

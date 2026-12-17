@@ -306,3 +306,58 @@ class TestReportBuilder:
         html = ReportBuilder(_bundle(), _assumptions()).build()
         assert "test_run_000000" in html
         assert "python" in html  # env_version
+
+
+class TestSelfcheckSectionOptIn:
+    """REQ-20261217-01：自检章节 opt-in 注入（默认零变化 + 注入幂等 + 转义）。"""
+
+    @staticmethod
+    def _selfcheck() -> dict:
+        items = []
+        for i in range(1, 31):
+            items.append(
+                {
+                    "item_id": i,
+                    "group": "syntax" if i <= 5 else "logic_data",
+                    "title": f"条目 {i}",
+                    "modes": ["R"],
+                    "owner": "engine",
+                    "status": "PASS" if i != 3 else "FAIL",
+                    "reason_code": None if i != 3 else "price_view_adjusted",
+                    "reason": "" if i != 3 else "price_view=adjusted<probe>",
+                    "threshold": f"阈值 {i}",
+                    "metrics": {},
+                    "evidence": ["junit:x"],
+                    "signoff": None,
+                }
+            )
+        return {
+            "schema_version": "selfcheck.v1",
+            "run_id": "test_run_000000",
+            "as_of": "2026-12-17",
+            "price_view": "adjusted",
+            "items": items,
+            "summary": {"total": 30, "pass": 29, "fail": 1, "waived": 0, "not_applicable": 0},
+            "errors": [],
+        }
+
+    def test_default_has_no_selfcheck_section(self):
+        html = ReportBuilder(_bundle(), _assumptions()).build()
+        assert 'id="selfcheck"' not in html
+        assert "回测自检（30 条上线清单）" not in html
+
+    def test_injected_section_lists_30_rows_and_is_idempotent(self):
+        sc_data = self._selfcheck()
+        builder = ReportBuilder(_bundle(), _assumptions(), selfcheck=sc_data)
+        html1 = builder.build()
+        html2 = builder.build()
+        assert html1 == html2
+        assert 'id="selfcheck"' in html1
+        assert "回测自检（30 条上线清单）" in html1
+        assert html1.index('id="assumptions"') < html1.index('id="selfcheck"')
+        assert html1.index('id="selfcheck"') < html1.index('id="reproduce"')
+        for i in range(1, 31):
+            assert f"#{i:02d}" in html1
+        # reason 中的 HTML 字符被转义
+        assert "<probe>" not in html1
+        assert "&lt;probe&gt;" in html1

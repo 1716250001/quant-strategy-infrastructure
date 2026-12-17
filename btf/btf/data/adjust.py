@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 
 from btf.config.paths import MARKET_DATA_DIR
-from btf.data.parquet_reader import data_stamp
+from btf.data.core import data_stamp
 from btf.data.tables_meta import factor_table_of
 from btf.domain.cache import BoundedDict
 from btf.domain.market import Bar

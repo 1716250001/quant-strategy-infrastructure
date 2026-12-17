@@ -16,8 +16,10 @@
 变异性自检（铁律新 15「防线必须可被证伪」）：`--self-test` 用**合成源码**
 跑同一套判定，断言"注入违例必被检出、合规样本必通过"——防止规则写反/失效。
 
-用法：python tools/check_io_boundary.py [--self-test]
-      （= `bt check` 第 9/10 项，带 --self-test 编排；单跑仅用于定位）
+用法：python tools/check_io_boundary.py [--self-test] [--scan]
+      （= `bt check` 第 9/10 项：`--self-test --scan` 先变异性自检再正式扫描；
+       单跑仅用于定位。REQ-20261217-02 / OBS-20261217-01：第 9 项此前只跑
+       `--self-test`，正式扫描不在门禁内——现已纳入）
 退出码：0=通过 / 1=违例（或自检失败）
 """
 
@@ -123,8 +125,14 @@ def _self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
-    if "--self-test" in argv:
-        return _self_test()
+    do_self = "--self-test" in argv
+    do_scan = "--scan" in argv or not do_self
+    if do_self:
+        rc = _self_test()
+        if rc != 0:
+            return rc
+    if not do_scan:
+        return 0
     problems = check()
     if problems:
         print("[fail] IO 单一入口违例（EX-4；19 号 §9.2）：")

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""REQ-20261216-01 DB1-DB8：`daily_basic` PIT 读取器（`read_daily_basic_pit`）测试。
+"""REQ-20261216-01 DB1-DB8 + REQ-20261217-02 DB9-DB10：`daily_basic` PIT 读取器测试。
 
 fixture 全部写 tmp_path；真实只读用例（DB2/DB3/DB4）标 @pytest.mark.slow。
 不写 D:\\全量数据，不写真实 数据\\factor_value。
@@ -19,6 +19,7 @@ DB_SCHEMA = {
     "pb": "float64",
     "total_mv": "float64",
     "turnover_rate": "float64",
+    "dv_ttm": "float64",
 }
 
 EXPECTED_COLUMNS = [
@@ -29,6 +30,7 @@ EXPECTED_COLUMNS = [
     "pb",
     "total_mv",
     "turnover_rate",
+    "dv_ttm",
 ]
 
 
@@ -49,7 +51,7 @@ def _write_db_year(root, year, rows, schema=DB_SCHEMA):
     df.to_parquet(tdir / f"{year}.parquet", index=False)
 
 
-def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0):
+def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_ttm=2.0):
     return {
         "ts_code": code,
         "trade_date": day,
@@ -57,6 +59,7 @@ def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0):
         "pb": pb,
         "total_mv": total_mv,
         "turnover_rate": turnover_rate,
+        "dv_ttm": dv_ttm,
     }
 
 
@@ -95,7 +98,7 @@ def test_db2_real_anchor():
     df = reader.read_daily_basic_pit(
         "000001.SZ",
         "20261216",
-        fields=["pe_ttm", "pb", "total_mv", "turnover_rate"],
+        fields=["pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm"],
     )
     assert list(df.columns) == EXPECTED_COLUMNS
     assert not df.empty
@@ -106,6 +109,8 @@ def test_db2_real_anchor():
     assert float(last["pb"]) == pytest.approx(0.4824)
     assert float(last["total_mv"]) == pytest.approx(229_960_130_646.0, rel=1e-9)
     assert float(last["turnover_rate"]) == pytest.approx(0.5891)
+    # REQ-20261217-02：dv_ttm 进白名单；百分数原值（不换算）
+    assert float(last["dv_ttm"]) == pytest.approx(5.1392)
     assert bool((df["trade_date"] <= "20261216").all())
     dates = list(df["trade_date"].astype(str))
     assert dates == sorted(dates)
@@ -270,3 +275,45 @@ def test_db8_start_date_clipping(tmp_path):
     assert len(df2) == 3
     assert bool((df2["trade_date"] >= "20260101").all())
     assert bool((df2["trade_date"] <= "20260630").all())
+
+
+# ============================================================
+# DB9（REQ-20261217-02）：as_of 早于分区起点 → 同列空表（OBS-20261217-02 边缘守卫）
+# ============================================================
+def test_db9_as_of_before_partition_start_returns_empty(tmp_path):
+    # 即使 root 下没有任何年文件，as_of < 1990 也不应抛 pd.concat 错
+    root = str(tmp_path / "empty_mkt")
+    df = reader.read_daily_basic_pit("000001.SZ", "19890101", root=root)
+    assert df.empty
+    assert list(df.columns) == EXPECTED_COLUMNS
+    assert df["total_mv"].dtype == "float64"
+    # start_date 显式早于 1990 同样只受分区起点约束
+    df2 = reader.read_daily_basic_pit(
+        "000001.SZ", "19891231", start_date="19800101", root=root
+    )
+    assert df2.empty
+    assert list(df2.columns) == EXPECTED_COLUMNS
+
+
+# ============================================================
+# DB10（REQ-20261217-02）：dv_ttm 不换算 + 谓词下推只取该 symbol（多标的隔离）
+# ============================================================
+def test_db10_dv_ttm_no_conversion_and_pushdown_isolation(tmp_path):
+    root = str(tmp_path / "mkt")
+    _write_db_year(
+        root,
+        2026,
+        [
+            _row("000001.SZ", "20260105", total_mv=100.0, dv_ttm=5.1392),
+            _row("000002.SZ", "20260105", total_mv=200.0, dv_ttm=9.99),
+            _row("000001.SZ", "20260106", total_mv=110.0, dv_ttm=None),
+        ],
+    )
+    df = reader.read_daily_basic_pit(
+        "000001.SZ", "20260131", start_date="20260101", root=root
+    )
+    assert list(df["trade_date"].astype(str)) == ["20260105", "20260106"]
+    assert float(df.iloc[0]["dv_ttm"]) == pytest.approx(5.1392)  # 原值，不 ×10000
+    assert float(df.iloc[0]["total_mv"]) == pytest.approx(1_000_000.0)
+    assert pd.isna(df.iloc[1]["dv_ttm"])  # 缺值保留行位
+    assert bool((df["ts_code"] == "000001.SZ").all())  # 仅目标标的

@@ -643,7 +643,7 @@ class TushareParquetFeed:
         # 原语义（全市场宇宙来自 `stock_basic`，**不含 ETF** ⇒ 无需 ETF 事件）。
         sym_key = tuple(sorted(set(symbols))) if symbols else None
         # D8：键并入主库版本戳——日更后公司行动缓存自动失效。
-        from btf.data.parquet_reader import data_stamp
+        from btf.data.core import data_stamp
 
         memo_key = (str(self.root), start.to_ymd(), end.to_ymd(), sym_key, data_stamp(self.root))
         cached = _CORPORATE_ACTIONS_CACHE.get(memo_key)

@@ -24,12 +24,16 @@ __all__ = [
     "ALT_DATA_DIR",
     "CORP_ACTION_DIR",
     "DATASETS_DIR",
+    "EXPERIMENT_LOG_DIR",
+    "EXPERIMENT_LOG_PATH",
     "FREEZE_DIR",
     "MARKET_DATA_DIR",
     "OUTPUT_DIR",
     "PACKAGE_ROOT",
     "PROJECT_ROOT",
     "RUNS_DIR",
+    "SELFCHECK_DIR",
+    "SIGNOFF_DIR",
     "WORKSPACE_ROOT",
 ]
 
@@ -65,6 +69,15 @@ ALT_DATA_DIR = _from_env("BTF_ALT_DATA_DIR", Path(PROJECT_ROOT.anchor) / "全量
 # v77-robustness/ 同处一个根，避免仓库内外两套「回测产物」分叉。
 OUTPUT_DIR = _from_env("BTF_OUTPUT_DIR", WORKSPACE_ROOT / "回测产物")
 RUNS_DIR = OUTPUT_DIR / "runs"
+
+# 回测 30 条自检（REQ-20261217-01）：全部由 OUTPUT_DIR 派生（不新增环境变量——
+# `BTF_` 前缀会被配置层当覆盖键注入，既有坑见本文件 CORP_ACTION_DIR 注释）
+SELFCHECK_DIR = (
+    OUTPUT_DIR / "selfcheck"
+)  # 自检报告/证据根：<run_id>/selfcheck_report.json + evidence/
+SIGNOFF_DIR = OUTPUT_DIR / "signoff"  # 人工签字根：<run_id>/*.json（自检只读）
+EXPERIMENT_LOG_DIR = OUTPUT_DIR / "experiment_log"  # 中央实验台账根（append-only）
+EXPERIMENT_LOG_PATH = EXPERIMENT_LOG_DIR / "experiments.jsonl"
 
 # 黄金/示例数据集（05 §20.1 三层数据集体系的落盘位）
 DATASETS_DIR = _from_env("BTF_DATASETS_DIR", PACKAGE_ROOT / "btf_datasets")

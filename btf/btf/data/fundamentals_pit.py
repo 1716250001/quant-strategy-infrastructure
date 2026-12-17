@@ -215,23 +215,44 @@ class FundamentalPitLoader:
         rows_raw: list[dict[str, Any]] = []
         for stem in years:
             year = int(stem)
-            names = store.schema_names(table, year=year)
-            if not names:
-                continue  # 年文件在枚举后被移走：按「该年无数据」跳过
-            missing = [c for c in columns if c not in names]
-            if missing:
-                raise FundamentalDataError(
-                    f"表 {table} 年文件 {year}.parquet 缺列 {missing}（实列：{', '.join(names)}）"
-                )
-            table_obj = store.read_year_where(table, year, columns, [symbol])
+            # OBS-20261217-02 / REQ-20261217-02：不再逐年前置 schema_names（与
+            # read_year_where 双开文件）；缺列时在异常分支回读 schema 报 fail-loud。
+            try:
+                table_obj = store.read_year_where(table, year, columns, [symbol])
+            except Exception as exc:
+                names = store.schema_names(table, year=year)
+                missing = [c for c in columns if c not in names]
+                if missing:
+                    raise FundamentalDataError(
+                        f"表 {table} 年文件 {year}.parquet 缺列 {missing}"
+                        f"（实列：{', '.join(names)}）"
+                    ) from exc
+                raise
             self.load_count += 1
             if table_obj is None or not table_obj.num_rows:
-                continue
+                continue  # 无文件 / 年文件被移走 / 该年无该标的行为
             rows_raw.extend(table_obj.to_pylist())
+
+        # OBS-20261217-03 / REQ-20261217-02：fina 重复键检查行集与 common.reader 对齐
+        # ——覆盖该 symbol 全部「end_date 合法」的原始行（不再只在通过日期/负滞后/
+        # 可见性过滤后的子集上检查，避免坏 ann_date 行掩盖重复）。
+        if table == "fina_indicator":
+            fina_seen: set[str] = set()
+            for row in rows_raw:
+                if _clean_str(row.get("ts_code")) != symbol:
+                    continue
+                raw_end = _clean_str(row.get("end_date"))
+                if not _is_valid_ymd(raw_end):
+                    continue
+                if raw_end in fina_seen:
+                    raise FundamentalDataError(
+                        f"fina_indicator 同 (ts_code,end_date) 重复：ts_code={symbol} "
+                        f"end_date={raw_end}（单版本存量要求同键唯一，拒绝静默任取）"
+                    )
+                fina_seen.add(raw_end)
 
         out: list[dict[str, Any]] = []
         bad_rows = 0
-        fina_seen: set[str] = set()
         for row in rows_raw:
             ts_code = _clean_str(row.get("ts_code"))
             ann_date = _clean_str(row.get("ann_date"))
@@ -258,13 +279,6 @@ class FundamentalPitLoader:
                 bad_rows += 1
                 continue
             available_at = open_days[pos]
-            if table == "fina_indicator":
-                if end_date in fina_seen:
-                    raise FundamentalDataError(
-                        f"fina_indicator 同 (ts_code,end_date) 重复：ts_code={symbol} "
-                        f"end_date={end_date}（单版本存量要求同键唯一，拒绝静默任取）"
-                    )
-                fina_seen.add(end_date)
             values = {f: _finite_or_none(row.get(f)) for f in fields}
             out.append(
                 {

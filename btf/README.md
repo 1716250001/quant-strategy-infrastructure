@@ -50,8 +50,8 @@ btf/
 │  └─ btf_datasets/  数据集目录（无 __init__.py、不是常规包，仅命名空间包；golden_v1 / corp_actions）
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
-├─ tools/            常驻工具 28 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计）
-├─ tests/            1490 项（l1–l5 + smoke 五层）
+├─ tools/            常驻工具 30 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
+├─ tests/            1681 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -88,13 +88,15 @@ run:
 - **ETF 场景必需 `metadata/fund_basic.parquet`**（`fund_type`／`benchmark` 供 CC-2 判定涨跌幅档位）；**缺表即 fail-closed 拒跑**。
 - **外部输入表纳入指纹（`data.extra_tables`）**：策略经 `ctx.index_history` /
   `ctx.valuation_history` / `ctx.fundamental_history` / `ctx.daily_basic_history` /
-  `ctx.industry` 读取的 `index_daily` / `index_dailybasic` / `daily_basic` /
-  `fina_indicator` / `income` / `index_classify` / `index_member_hist` 默认**不在**
+  `ctx.moneyflow_history` / `ctx.industry` 读取的 `index_daily` /
+  `index_dailybasic` / `daily_basic` / `fina_indicator` / `income` /
+  `moneyflow` / `index_classify` / `index_member_hist` 默认**不在**
   `data_version` 表集内——需在配置显式声明，如 `data.extra_tables: [index_daily]`。
-  白名单为八表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
-  `index_daily` / `index_dailybasic` / `index_member_hist` / `index_weight`，真源
+  白名单为九表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
+  `index_daily` / `index_dailybasic` / `index_member_hist` / `index_weight` /
+  `moneyflow`，真源
   `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源；
-  REQ-20261216-01 由三表扩为八表）；
+  REQ-20261216-01 由三表扩为八表；REQ-20261217-02 扩为九表 +`moneyflow`）；
   **声明即契约**：表缺失或零行 ⇒ 装配期 `ConfigError`（内存 Feed 同样拒跑）。
   `universe.source=index` 时 `index_weight` **自动**纳入，无需声明
   （REQ-20261213-02）；新表不入 `anchor_date` 水位（`_PRICE_TABLES` 不变）。
@@ -103,7 +105,7 @@ run:
 
 ## 6. 常用命令
 
-**14 命令族**（单一真源 `btf/cli/main.py::COMMANDS`，含 `adhoc`——7.x 保留、仍可用）。
+**15 命令族**（单一真源 `btf/cli/main.py::COMMANDS`，含 `adhoc`——7.x 保留、仍可用；`selfcheck` 为 REQ-20261217-01 新增）。
 
 | 命令 | 用途 |
 |---|---|
@@ -122,6 +124,7 @@ run:
 | `bt optimize` | 网格搜索 |
 | `bt validate` | walk-forward / 蒙特卡洛（`--warmup N\|auto`：缺省 `auto` 按策略 `lookback_bars` 推导，未声明 ⇒ 252＋WARN） |
 | `bt adhoc` | **一次性/外部回测脚本**的产物契约封装（跑仓外策略时用它最省事） |
+| `bt selfcheck --run <run_id\|run_dir>` | **回测 30 条上线自检**（只读产物；输出 `selfcheck_report.json`；rc 0/1/2；`--selfcheck*` 可选注入报告） |
 | `bt cold-backup` | 跨版本源码冷备（`--verify DIR` 校验既有冷备） |
 | `bt config-check <yaml>` | 仅校验配置（不跑） |
 
@@ -268,11 +271,12 @@ class ReplicateWeighted(StrategyBase):
 
 ---
 
-## 12. 基本面 / 估值 / 行业访问器（策略层只读）
+## 12. 基本面 / 估值 / 行业 / 资金流访问器（策略层只读）
 
-REQ-20261216-01 新增三个只读访问器，守卫与 `valuation_history` / `index_history`
-同构（未注入 loader ⇒ `RuntimeError`；`_guard_end` + `_guard_run_end`；
-`n_bars <= 0` ⇒ `[]` 不触 loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
+REQ-20261216-01 新增三个只读访问器 + REQ-20261217-02 新增 `moneyflow_history`
+（第四个），守卫与 `valuation_history` / `index_history` 同构（未注入 loader ⇒
+`RuntimeError`；`_guard_end` + `_guard_run_end`；`n_bars <= 0` ⇒ `[]` 不触
+loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
 
 - **`ctx.fundamental_history(symbol, end, n_bars, fields)`** —— 数据源 `income` /
   `fina_indicator`（loader `btf/data/fundamentals_pit.py`）。返回
@@ -289,10 +293,20 @@ REQ-20261216-01 新增三个只读访问器，守卫与 `valuation_history` / `i
   `daily_basic`（loader `btf/data/daily_basic.py`）。返回
   `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
   trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
-  `pe_ttm / pb / total_mv / turnover_rate`，**`total_mv` 单位元**（库内万元
-  ×10000，取 `tables_meta.DAILY_BASIC.conversions` 单一真源）；缺失保留
+  `pe_ttm / pb / total_mv / turnover_rate / dv_ttm`，**`total_mv` 单位元**（库内万元
+  ×10000，取 `tables_meta.DAILY_BASIC.conversions` 单一真源），`dv_ttm` 为百分数
+  原值不换算（REQ-20261217-02）；缺失保留
   `(date, None)` 行位、0/负值不剔除；无该 symbol 行（ETF）→ `[]`；缺年文件/
   缺列/重复 `trade_date`/非法日期 fail-loud。
+- **`ctx.moneyflow_history(symbol, end, n_bars, field="net_mf_amount")`** —— 数据源
+  `moneyflow`（loader `btf/data/moneyflow.py`；REQ-20261217-02）。返回
+  `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
+  trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
+  `MONEYFLOW_FIELDS` 18 数值列（buy/sell × sm/md/lg/elg × vol/amount +
+  net_mf_vol/net_mf_amount，与 `config.MONEYFLOW_PIT_FIELDS` 双源同源）；
+  单位换算取 `tables_meta.MONEYFLOW.conversions` 单一真源（`*_vol` ×100 手→股、
+  `*_amount` ×10000 万元→元）；缺失保留 `(date, None)` 行位、0/负值不剔除；
+  无该 symbol 行（ETF）→ `[]`；缺年文件/缺列/重复 `trade_date`/非法日期 fail-loud。
 - **`ctx.industry(symbol, end) -> str | None`** —— 数据源 `index_member_hist`（L1）
   + `index_classify`（loader `btf/data/industry.py`）。区间半开
   `in_date <= end < coalesce(out_date, 99999999)`（`end == out_date` 已退出）；
@@ -300,11 +314,178 @@ REQ-20261216-01 新增三个只读访问器，守卫与 `valuation_history` / `i
   `latest_in_date` / `index_code_asc`），发生消歧计数 `overlap_resolved_count`
   且首次 `logger.warning` 披露；名称按 `src`（SW2014/SW2021）消歧；无分类/
   未覆盖/退市 → `None`；缺文件/缺列/非法日期/重复键/未分类 code fail-loud。
-- **注入与缓存**：`runtime._run_engine` 每次 run 构造三个 loader 实例并注入
+- **注入与缓存**：`runtime._run_engine` 每次 run 构造四个 loader 实例并注入
   `Engine` → `StrategyContext`（构造零 IO；按 symbol/字段缓存原始行，二次调用
   不增长 `load_count`）；未使用新访问器的策略/配置零额外读盘。
-- **指纹**：三访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
-  `index_classify` / `index_member_hist` 均须经 `data.extra_tables` 显式声明才
-  纳入 `data_version`（白名单八表，与 Schema `enum` 双源同源）；声明后新表也
+- **指纹**：四访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
+  `moneyflow` / `index_classify` / `index_member_hist` 均须经
+  `data.extra_tables` 显式声明才纳入 `data_version`（白名单九表，与 Schema
+  `enum` 双源同源）；声明后新表也
   **不入** `anchor_date` 水位。与 `common.reader` 的逐位对拍见
-  `代码/tests/test_pit_conformance.py`（CF1–CF7）。
+  `代码/tests/test_pit_conformance.py`（CF1–CF8）。
+
+---
+
+## 13. 回测 30 条上线自检（REQ-20261217-01）
+
+把 quant67 第 20 篇 §八「回测自检清单」30 条落成**可执行门禁 / 证据 / 人工签字**：
+`bt selfcheck`（与独立工具 `python tools/selfcheck_backtest.py` 同一实现
+`btf.app.run_selfcheck`，同参数报告逐字节一致）。**不加入 `bt check` 10 项**
+（`bt check` 保持 10/10 口径）；`bt run` 零改动，发布前显式执行自检。
+
+### 13.1 命令与退出码
+
+```bash
+bt selfcheck --run <run_id|run_dir> [--out PATH] [--out-dir DIR] [--signoff-dir DIR] \
+    [--evidence-dir DIR] [--ledger PATH] [--scan-root DIR ...] [--whitelist PATH] \
+    [--as-of YYYY-MM-DD] [--json]
+```
+
+- 退出码：`0` = 30 条均 `PASS` 或合规 `WAIVED` / `NOT_APPLICABLE` 且无全局错误；
+  `1` = 任一 `FAIL`/缺证据/未签/过期/lint 命中/阈值不达标/`errors` 非空；
+  `2` = 用法或 IO 错（run 不存在、manifest 不可读、`--as-of` 非法、报告写盘失败）。
+- 默认输出：`<OUTPUT_DIR>/selfcheck/<run_id>/selfcheck_report.json`（`selfcheck.v1`）；
+  **只写 `--out` 一个文件**（原子写），禁写 run 目录 / signoff / evidence / ledger；
+  同输入（run 产物 + evidence + signoff + ledger + 扫描源 + `--as-of`）⇒ 报告逐字节一致。
+- stdout 恒列 30 行 `#NN <STATUS> <modes> [owner] <title>`（非 PASS 附 `reason_code`）
+  + `SUMMARY ... exit=..` + `report: <path>`（**不静默通过**）。
+- 报告注入（opt-in）：`bt report --run <id> --selfcheck`（取默认路径）或
+  `--selfcheck-report PATH` 在「假设与披露」后、「复现说明」前插入「回测自检（30 条上线清单）」
+  章节；不传时 HTML 与旧版逐字节一致，注入后幂等；缺报告 ⇒ stderr + rc=2。
+
+### 13.2 30 条矩阵（单一真源 `btf/analytics/selfcheck.py::SELFCHECK_ITEMS`）
+
+形态：`T`=pytest junit 证据 · `L`=AST 静态 lint · `R`=run 产物/证据 JSON 计算 ·
+`S`=人工签字 · `N/A`=书面不适用+签字。缺证据一律 `FAIL(missing_evidence)`，不自动豁免。
+
+| # | 形态 | owner | 判据摘要 | 证据 |
+|---:|---|---|---|---|
+| 1 | R,T | engine | seeded 随机事件流经 `golden_refcalc` vs 引擎：PnL 误差 <0.01% NAV、无 panic | junit |
+| 2 | T | engine | T+1/停牌/涨跌停/ST 测试过；新股/次新无独立执行规则（如实披露） | junit |
+| 3 | L,R,T | strategy | `price_view=nominal` 且 `ADJ_PRICE_FIELD` 0 命中；`adjusted` 须 `risk` WAIVED（禁止以名义记账判 PASS） | manifest/junit/lint |
+| 4 | R,S,T | cost | `cost_model` 非 zero；分项级仅 flat_rate 可分别置零、价差未建模、跨夜现金账户 N/A；`risk` WAIVED | junit + 签字 |
+| 5 | N/A,S | risk | 现金账户无融资/杠杆/保证金/强平；`na_5_margin.json` + `risk`/`strategy_owner` NOT_APPLICABLE | 证据+签字 |
+| 6 | R,T | data | root `test_financial_pit`/`test_pit_conformance` + btf loader/ctx 全过；披露 `available_at≡knowledge_time` | junit |
+| 7 | T | data | `available_at = ann_date + 1 交易日`（CF3 四界点） | junit |
+| 8 | R,S,T | data | 行业/指数 PIT 测试过；评级/ESG 未接入（`na_8_rating_esg.json` + `risk`/`strategy_owner` WAIVED） | junit+证据+签字 |
+| 9 | L | strategy | `FULL_SAMPLE_STAT`/`SCALER_FIT`/`WINSORIZE_FULL` 未豁免命中=0 且扫描文件>0 | lint |
+| 10 | L,T | strategy | `ROLLING_NO_MIN_PERIODS` 0 命中 + 跨截面/expanding `min_periods` 夹具测试过 | lint+junit |
+| 11 | R,T | engine | RC-10 双时间戳断言测试过 + events `payload.order.created_at` < fills `fill_date`（按 order_id） | junit+run |
+| 12 | T | strategy | next_open/history 截止 + 策略级 off-by-one 夹具测试过 | junit |
+| 13 | L,R,S | strategy | `BFILL_FFILL` 0 命中 + `fill_policy.json`（`covers_future_observations=false`）+ 非 none 须 `strategy_owner` 签字 | lint+证据+签字 |
+| 14 | R,T | data | 退市披露测试过 + `coverage_report.json`（run_id 一致、`reconciled=true`、`n_delisted_missing=0`） | junit+证据 |
+| 15 | N/A,S | risk | 无 CUSIP/ISIN 映射（`ts_code` 主键）；`na_15_identifier.json` + 双角色 NOT_APPLICABLE | 证据+签字 |
+| 16 | R,T | experiment | 台账可读且本策略有 `counted_in_N` 记录（`available`） | `experiment_log/experiments.jsonl` |
+| 17 | R,T | experiment | `narrow`/`broad`/`used=max(narrow,broad)` 完整输出且 available | 台账 |
+| 18 | R,S,T | risk | `PSR(0)≥0.95` 且 `DSR(N_used)≥0.95`；否则 `risk` WAIVED 或 FAIL（数值如实披露，`rf_unadjusted=true`） | snapshots+台账 |
+| 19 | R,S,T | analytics | `sr_period > E[max SR | N_used, T]`；否则 `risk` WAIVED 或 FAIL | snapshots+台账 |
+| 20 | R,S,T | analytics | WF 证据有效折≥2；`|IS−OOS|<1.0` 且 win_rate/盈亏比/最大回撤量级一致；否则 `risk` WAIVED/FAIL；缺证据 FAIL | `walkforward_report.json` |
+| 21 | R,S,T | analytics | `optimize_report.json` 的 `perturbation.deltas` 含 0.1、`sensitive=false` 且 `coverage.all_numeric_params_covered=true`；否则 `risk` WAIVED/FAIL | `optimize_report.json` |
+| 22 | R,S,T | analytics | 月收益（月内 `daily_return` 复利）前 5 正贡献月之和 / 总收益 ≤0.50；总收益≤0/正贡献月<5/超阈值 `risk` WAIVED/FAIL | snapshots |
+| 23 | R | analytics | 必披露 `skew/kurt/max_drawdown/longest_underwater_days/max_recovery_days/unrecovered_days`（未恢复 `max_recovery_days=null` 语义） | snapshots |
+| 24 | R,S,T | analytics | WF 证据每折 `direction*sharpe>0`；否则 `risk` WAIVED/FAIL；缺证据 FAIL | `walkforward_report.json` |
+| 25 | R,S,T | risk | `narrow≥n_trials_optimize`、`used≥optimize.n_trials`；`nested_cv.json` `performed=true`；否则 `risk` WAIVED/FAIL（本单不建 nested CV 引擎） | `nested_cv.json` |
+| 26 | R,S | release | `capacity_curve.json` 合法 + 三方签字（不建容量引擎，实现另案） | 证据+三方签 |
+| 27 | R,S | release | `tca_calibration.json` 合法 + 三方签字（真实 TCA 数据依赖另案） | 证据+三方签 |
+| 28 | R,S | release | `exit_policy.json`（四类触发条件齐全）+ 三方签字（退出实现另案） | 证据+三方签 |
+| 29 | R,S | release | `paper_live.json`（纸面/小额实盘各≥28 天且 `oos_consistent=true`）+ 三方签字（无 paper/live 链路） | 证据+三方签 |
+| 30 | R,S | release | `dsr_limitations.json`（`acknowledged=true`、`limitations` 非空）+ 自检自动填 N/σ_SR/T/skew/kurt/annualization/rf/iid + 三方签字 | 证据+三方签 |
+
+### 13.3 证据目录与 schema
+
+```
+回测产物/selfcheck/<run_id>/
+├── selfcheck_report.json          # 自检唯一产物（selfcheck 原子写）
+└── evidence/                      # 证据输入（人工/工具落盘；selfcheck 只读）
+    ├── junit*.xml                 # pytest --junitxml（可多个，跨套件合并；classname/name 匹配）
+    ├── walkforward_report.json    # #20/#24（bt validate walk-forward --out）
+    ├── optimize_report.json       # #21/#25（bt optimize --out --perturb 0.1）
+    ├── nested_cv.json             # #25（schema nested_cv.v1）
+    ├── fill_policy.json           # #13（fill_policy.v1）
+    ├── coverage_report.json       # #14（coverage.v1，run_id 须一致）
+    ├── na_5_margin.json / na_8_rating_esg.json / na_15_identifier.json  # #5/#8/#15 N/A 证据
+    ├── capacity_curve.json / tca_calibration.json / exit_policy.json /
+    │   paper_live.json / dsr_limitations.json                           # #26–#30 证据
+    └── lint_whitelist.json        # 可选：per-run 白名单（覆盖仓基线）
+```
+
+所有证据 JSON：UTF-8 可解析、顶层 object、`schema_version` 精确匹配；缺失/不可解析/
+字段非法 ⇒ 对应项 FAIL（`missing_evidence` / `invalid_evidence`），不静默跳过。
+
+### 13.4 签字（signoff）
+
+目录：`回测产物/signoff/<run_id>/*.json`（`--signoff-dir` 可覆盖），单文件单签字：
+`schema_version="signoff.v1"`、`item_id`(1–30)、`role ∈ {risk, compliance, operations,
+strategy_owner}`、`owner`、`signed_at`(YYYY-MM-DD ≤ as_of；未来签字 FAIL
+`signoff_future_dated`)、`expires_at`（缺省 `signed_at+180 天`；`as_of > expires_at` ⇒
+`signoff_expired`）、`decision ∈ {PASS, WAIVED, NOT_APPLICABLE}`（WAIVED/NA 必填非空
+`reason`）、`evidence_path`（必填非空**相对**路径，不得绝对/含 `..`；文件须存在于
+evidence 目录且非空，否则 `invalid_evidence_path`）。同 `(item_id, role)` 重复 ⇒
+`duplicate_signoff`；不可解析/字段非法 ⇒ 该项 `invalid_signoff`（缺 item_id ⇒ 全局
+`errors` 非空 → rc=1）。
+
+必需角色：**第 4 组 #26–#30 须 `risk + compliance + operations` 三方齐签**（全 PASS 且
+证据 `completed=true` → PASS；含 WAIVED 且无 NA → WAIVED；全 NA → NOT_APPLICABLE；
+PASS+NA 混合 `inconsistent_signoff`；completed=false 却全签 PASS `inconsistent_evidence`）；
+#5/#15 须 `risk + strategy_owner` 均 NOT_APPLICABLE；#8 须两者均 WAIVED；#3/#4 与阈值类
+（#18–#22/#24/#25）不达标时须 `risk` WAIVED（#4 理由须含分项级/价差/跨夜口径）；#13
+`policy != "none"` 须 `strategy_owner` 签字。**校验器只读**：无写签字/生成默认 PASS 的
+API；自检运行前后 signoff/evidence 目录哈希不变。
+
+### 13.5 中央台账与 N 口径
+
+`回测产物/experiment_log/experiments.jsonl`（append-only JSONL；
+`btf/experiment/ledger.py` 为唯一写 API，写入经 `O_CREAT|O_EXCL` 锁文件 + 重试 +
+`flush`+`os.fsync`，坏行/坏 schema `read_records` fail-loud 含行号；无删改 API）。
+`tools/log_experiment.py --run <id>` 为唯一追加 CLI：
+
+```bash
+python tools/log_experiment.py --run <run_id> [--n-scope narrow|broad] \
+    [--n-trials-batch N] [--no-count] [--params JSON|@file] [--params-hash STR] \
+    [--command STR] [--script STR] [--operator STR] [--note STR] [--ledger PATH]
+```
+
+N 口径：狭义 `narrow` = 本策略本报告选择过程 `counted_in_N=true && n_scope="narrow"` 的
+`n_trials_batch` 之和；广义 `broad` = 团队/历史累计 `counted_in_N=true && n_scope="broad"`
+之和（跨策略）；`used = max(narrow, broad)`；两者均为 0/缺失 ⇒ `used=null`（**禁止默认
+N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
+
+### 13.6 静态 lint 与白名单
+
+- 扫描根：仓 `btf/`（`btf/**/*.py` + `examples/**/*.py`）＋ `--scan-root` 追加目录
+  （排除路径含 `tests` / `tools` / `benchmarks` / `__pycache__` / `btf_datasets`）＋
+  manifest `run.strategy`/`run.strategy_paths` 定位的仓外策略模块（全部找不到 ⇒ lint
+  相关项 FAIL `strategy_source_missing`；扫描文件=0 ⇒ `no_source_scanned`）。
+- AST + 轻量来源追踪（不执行/不 import 被扫代码）：`.rolling(...)`/`.expanding(...)`/
+  `.groupby(...)`/`.resample(...)`/`.ewm(...)` 赋值、下标切片/布尔掩码赋值及其传递
+  闭包视为 safe 来源；注释/字符串不参与匹配。
+- 规则：`FULL_SAMPLE_STAT`（全样本 `.mean/.std/.var/.median/.quantile/.skew/.kurt`）、
+  `SCALER_FIT`（StandardScaler/MinMaxScaler/RobustScaler/PCA 及拟合）、
+  `WINSORIZE_FULL`、`ROLLING_NO_MIN_PERIODS`、`BFILL_FFILL`、`ADJ_PRICE_FIELD`、
+  `PARSE_ERROR`（语法错误不静默跳过）。`ADJ_PRICE_FIELD`（复权价字段标识符）**仅约束
+  策略源/仓外源码**（`strategy/`、`examples/`、`scan/` 路径前缀）——仓内核心数据层
+  （`btf/data/adjust.py` 等）合法引用 `adj_factor`，不适用该规则；其余 5 条规则扫描全部源
+  （仓内 `btf/` 基线实测 0 findings）。
+- 白名单：`<evidence>/lint_whitelist.json`（存在时）优先，否则仓基线
+  `tools/selfcheck_whitelist.json`（`{"schema_version":"selfcheck_whitelist.v1","entries":[]}`）；
+  每条须 `{file, rule, reason, expires}` 四元组；`as_of > expires` 不豁免且记入
+  `whitelist_expired`；未知 rule 忽略并记 warning。
+
+### 13.7 局限与边界
+
+- **文件级电子签字可被伪造**：自检仅做结构/时效/证据存在性校验，防伪造由人工评审兜底；
+  校验器只读、不生成签字。
+- **本单不建实现**：nested CV 引擎、容量估计引擎、真实 TCA 采集、策略退出机制、
+  paper/live 交易链路、保证金/杠杆引擎 —— 对应条目以 WAIVED/NOT_APPLICABLE + 书面理由 +
+  证据 + 签字收口；业务需要时另立需求。
+- **#3 口径**：默认 `run.price_view=adjusted`（qfq 价格水平喂策略）不满足「未复权价格
+  水平」；须 `nominal` 或 `risk` WAIVED 签字并写明具体理由/证据。
+- **#21 覆盖**：`bt optimize --perturb` 当前只扫 top1 数值参数邻域；`coverage` 缺省视为
+  未全参数覆盖 ⇒ 不达标时须 WAIVED/FAIL，不得冒充全参数通过。
+- **#22 边界**：月数为 0 ⇒ FAIL；总收益 ≤0 或正贡献月 <5 ⇒ WAIVED/FAIL（不静默通过）；
+  `top5_share <= 0.50` 为 PASS（边界 PASS）。
+- **#23 语义**：`max_recovery_days` 有水下段但均未恢复时为 `null`（字段保留不省略）；
+  `longest_underwater_days`/`unrecovered_days` 按快照点数计。
+- **依赖边界**：自检仅标准库 + `btf.analytics.inference`（无 pandas/sklearn/scipy；依赖
+  预算 8/8 不变）；`viz` 不 import `analytics`/`experiment`，`analytics` 不 import
+  `experiment`；`metrics.json` 15 项与 `metrics_digest` 语义不变。

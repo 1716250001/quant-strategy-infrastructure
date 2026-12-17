@@ -221,6 +221,29 @@ def test_fail_loud_fina_duplicate_key(tmp_path):
         loader("000001.SZ", ["roe_yearly"], "20251231")
 
 
+def test_fail_loud_fina_duplicate_key_wider_rowset(tmp_path):
+    """OBS-20261217-03 / REQ-20261217-02：重复键检查覆盖全部合法 end_date 原始行。
+
+    旧实现先跳过「ann_date 非法」行再查重 ⇒ 该重复被坏行掩盖；新口径与
+    common.reader 对齐，直接 fail-loud。
+    """
+    root = tmp_path / "mkt"
+    _write_cal(root)
+    _write_year(
+        root,
+        "fina_indicator",
+        2025,
+        [
+            _fina("000001.SZ", "20250320", "20241231", 8.0),
+            _fina("000001.SZ", None, "20241231", 8.1),
+        ],
+        FINA_COLUMNS,
+    )
+    loader = FundamentalPitLoader(root=root)
+    with pytest.raises(FundamentalDataError, match="重复"):
+        loader("000001.SZ", ["roe_yearly"], "20251231")
+
+
 def test_fail_loud_unregistered_negative_lag(tmp_path):
     root = tmp_path / "mkt"
     _write_cal(root)

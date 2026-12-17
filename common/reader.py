@@ -79,6 +79,11 @@ from config import (
     INDUSTRY_PIT_SW2014_OUT_MAX,
     INDUSTRY_PIT_SWITCH_DATE,
     MARKET_DATA_DIR,
+    MONEYFLOW_AMOUNT_FACTOR,
+    MONEYFLOW_PARTITION_START,
+    MONEYFLOW_PIT_FIELDS,
+    MONEYFLOW_START_DATE,
+    MONEYFLOW_VOL_FACTOR,
     NEGATIVE_LAG_EXCEPTIONS,
     PIT_DEDUPE,
     TABLE_DATE_COL,
@@ -1212,15 +1217,84 @@ def read_industry_pit(code, end, *, root=None):
     )
 
 
-def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None):
-    """daily_basic 估值 PIT 读取（REQ-20261216-01）。
+def _empty_pit_frame(req_fields):
+    """PIT 读取的「同列空表」（无命中 / as_of 早于分区起点）。"""
+    data = {
+        "ts_code": pd.Series(dtype="string"),
+        "trade_date": pd.Series(dtype="string"),
+        "available_at": pd.Series(dtype="string"),
+    }
+    for f in req_fields:
+        data[f] = pd.Series(dtype="float64")
+    return pd.DataFrame(data)[["ts_code", "trade_date", "available_at", *req_fields]]
 
-    按 `trade_date` 年分区读取；`available_at = trade_date`（T 日 EOD 收盘后
-    可得）；字段白名单 `pe_ttm / pb / total_mv / turnover_rate`；`total_mv`
-    对外单位**元**（×10000）；缺失值保留行位（NaN），0/负值不剔除；该标的
-    无命中返回同列空表（不抛错）。缺年文件抛 `PITPartitionMissingError`，
-    缺列/非法日期/重复主键抛 `PITDataIntegrityError`。
+
+def _read_year_pit_tables(table, tdir, years, read_cols, sym, start_date, as_of):
+    """按年分区读取 `ts_code == sym` 的子集（OBS-20261217-02 谓词下推）。
+
+    只读 `read_cols` 且把 `ts_code == sym` 下推到 parquet 过滤层（不再整表读入
+    后内存筛选）。缺年分区抛 `PITPartitionMissingError`、缺列抛
+    `PITDataIntegrityError`（与旧行为一致）。
     """
+    frames = []
+    for year in years:
+        p = os.path.join(tdir, f"{year}.parquet")
+        if not os.path.exists(p):
+            raise PITPartitionMissingError(
+                f"{table} PIT 读取失败：缺少年分区 {year}（{p}）；"
+                f"as_of={as_of}，start_date={start_date}"
+            )
+        names = pq.read_schema(p).names
+        missing = [c for c in read_cols if c not in names]
+        if missing:
+            raise PITDataIntegrityError(
+                f"{table} PIT 读取失败：年分区 {year} 缺列 {missing}（{p}）"
+            )
+        frames.append(
+            pd.read_parquet(p, columns=read_cols, filters=[("ts_code", "==", sym)])
+        )
+    if not frames:
+        return _empty_pit_frame([c for c in read_cols if c not in ("ts_code", "trade_date")])
+    df = pd.concat(frames, ignore_index=True)
+    for c in ("ts_code", "trade_date"):
+        df[c] = _clean_str_col(df[c])
+    df = df[df["ts_code"] == sym].reset_index(drop=True)
+    if len(df):
+        invalid = ~df["trade_date"].map(_is_valid_ymd)
+        if bool(invalid.any()):
+            samples = df.loc[invalid, ["ts_code", "trade_date"]].head(5).to_dict("records")
+            raise PITDataIntegrityError(
+                f"{table} PIT 读取失败：{sym} 存在非法 trade_date {int(invalid.sum())} 行，"
+                f"样本={samples}"
+            )
+        dup_mask = df.duplicated(subset=["ts_code", "trade_date"], keep=False)
+        if bool(dup_mask.any()):
+            samples = [
+                tuple(x)
+                for x in df.loc[dup_mask, ["ts_code", "trade_date"]]
+                .drop_duplicates()
+                .head(5)
+                .itertuples(index=False, name=None)
+            ]
+            raise PITDataIntegrityError(
+                f"{table} PIT 读取失败：{sym} 存在重复 (ts_code,trade_date)"
+                f"（重复行数={int(dup_mask.sum())}，样本键前5={samples}）"
+            )
+    return df
+
+
+def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None):
+    """daily_basic 估值 PIT 读取（REQ-20261216-01；REQ-20261217-02 +dv_ttm / 下推）。
+
+    按 `trade_date` 年分区读取（`ts_code == code` 谓词下推至 parquet）；
+    `available_at = trade_date`（T 日 EOD 收盘后可得）；字段白名单
+    `pe_ttm / pb / total_mv / turnover_rate / dv_ttm`；`total_mv` 对外单位
+    **元**（×10000），`dv_ttm` 为百分数原值（不换算）；缺失值保留行位（NaN），
+    0/负值不剔除；该标的无命中 / `as_of` 早于 1990 分区起点返回同列空表
+    （不抛错）。缺年文件抛 `PITPartitionMissingError`，缺列/非法日期/重复主键
+    抛 `PITDataIntegrityError`。
+    """
+    label = "daily_basic"
     if not isinstance(code, str) or not code.strip():
         raise ValueError("read_daily_basic_pit: code 必须是非空字符串（如 '000001.SZ'）")
     _validate_as_of(as_of)
@@ -1252,51 +1326,13 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
             )
     root = root or MARKET_DATA_DIR
 
+    sym = code.strip()
     years = range(max(int(start_date[:4]), DAILY_BASIC_PARTITION_START), int(as_of[:4]) + 1)
+    if len(years) == 0:
+        return _empty_pit_frame(req_fields)
     tdir = os.path.join(root, "daily_basic")
     read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
-    frames = []
-    for year in years:
-        p = os.path.join(tdir, f"{year}.parquet")
-        if not os.path.exists(p):
-            raise PITPartitionMissingError(
-                f"daily_basic PIT 读取失败：缺少年分区 {year}（{p}）；"
-                f"as_of={as_of}，start_date={start_date}"
-            )
-        names = pq.read_schema(p).names
-        missing = [c for c in read_cols if c not in names]
-        if missing:
-            raise PITDataIntegrityError(
-                f"daily_basic PIT 读取失败：年分区 {year} 缺列 {missing}（{p}）"
-            )
-        frames.append(pd.read_parquet(p, columns=read_cols))
-    df = pd.concat(frames, ignore_index=True)
-    for c in ("ts_code", "trade_date"):
-        df[c] = _clean_str_col(df[c])
-
-    sym = code.strip()
-    df = df[df["ts_code"] == sym].reset_index(drop=True)
-    if len(df):
-        invalid = ~df["trade_date"].map(_is_valid_ymd)
-        if bool(invalid.any()):
-            samples = df.loc[invalid, ["ts_code", "trade_date"]].head(5).to_dict("records")
-            raise PITDataIntegrityError(
-                f"daily_basic PIT 读取失败：{sym} 存在非法 trade_date {int(invalid.sum())} 行，"
-                f"样本={samples}"
-            )
-        dup_mask = df.duplicated(subset=["ts_code", "trade_date"], keep=False)
-        if bool(dup_mask.any()):
-            samples = [
-                tuple(x)
-                for x in df.loc[dup_mask, ["ts_code", "trade_date"]]
-                .drop_duplicates()
-                .head(5)
-                .itertuples(index=False, name=None)
-            ]
-            raise PITDataIntegrityError(
-                f"daily_basic PIT 读取失败：{sym} 存在重复 (ts_code,trade_date)"
-                f"（重复行数={int(dup_mask.sum())}，样本键前5={samples}）"
-            )
+    df = _read_year_pit_tables(label, tdir, years, read_cols, sym, start_date, as_of)
     df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(
         drop=True
     )
@@ -1307,6 +1343,75 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
         vals = pd.to_numeric(df[f], errors="coerce").astype("float64")
         if f == "total_mv":
             vals = vals * DAILY_BASIC_TOTAL_MV_FACTOR
+        out[f] = vals
+    for c in ("ts_code", "trade_date", "available_at"):
+        out[c] = out[c].astype("string")
+    out = out.sort_values("trade_date", kind="mergesort").reset_index(drop=True)
+    return out[["ts_code", "trade_date", "available_at", *req_fields]]
+
+
+def read_moneyflow_pit(code, as_of, fields=None, *, start_date=None, root=None):
+    """moneyflow 资金流 PIT 读取（REQ-20261217-02；与 btf `moneyflow_history` 同口径）。
+
+    按 `trade_date` 年分区读取（`ts_code == code` 谓词下推至 parquet）；
+    `available_at = trade_date`（T 日 EOD 收盘后可得，on_close 可读 / on_open
+    当日拒）；字段白名单 `MONEYFLOW_PIT_FIELDS`（18 数值列）；单位换算单一真源
+    `tables_meta.MONEYFLOW.conversions`：`*_vol` ×100（手→股）、`*_amount`
+    ×10000（万元→元）；缺失值保留行位（NaN），0/负值不剔除；该标的无命中 /
+    `as_of` 早于 2008 分区起点返回同列空表（不抛错）。缺年文件抛
+    `PITPartitionMissingError`，缺列/非法日期/重复主键抛 `PITDataIntegrityError`。
+    """
+    label = "moneyflow"
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("read_moneyflow_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    _validate_as_of(as_of)
+    if fields is None:
+        req_fields = list(MONEYFLOW_PIT_FIELDS)
+    else:
+        if (
+            not isinstance(fields, (list, tuple))
+            or not fields
+            or not all(isinstance(f, str) and f for f in fields)
+        ):
+            raise ValueError(
+                f"read_moneyflow_pit: fields 必须为 None 或非空字符串列表/元组"
+                f"（字段白名单 {MONEYFLOW_PIT_FIELDS}），收到 {fields!r}"
+            )
+        unknown = [f for f in fields if f not in MONEYFLOW_PIT_FIELDS]
+        if unknown:
+            raise ValueError(
+                f"read_moneyflow_pit: 字段 {unknown} 不在白名单 {MONEYFLOW_PIT_FIELDS}"
+            )
+        req_fields = list(dict.fromkeys(fields))
+    if start_date is None:
+        start_date = MONEYFLOW_START_DATE
+    else:
+        _validate_ymd(start_date, "start_date")
+        if start_date > as_of:
+            raise ValueError(
+                f"read_moneyflow_pit: start_date={start_date} 不得晚于 as_of={as_of}"
+            )
+    root = root or MARKET_DATA_DIR
+
+    sym = code.strip()
+    years = range(max(int(start_date[:4]), MONEYFLOW_PARTITION_START), int(as_of[:4]) + 1)
+    if len(years) == 0:
+        return _empty_pit_frame(req_fields)
+    tdir = os.path.join(root, "moneyflow")
+    read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
+    df = _read_year_pit_tables(label, tdir, years, read_cols, sym, start_date, as_of)
+    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(
+        drop=True
+    )
+
+    out = df[["ts_code", "trade_date"]].copy()
+    out["available_at"] = df["trade_date"].astype("string")
+    for f in req_fields:
+        vals = pd.to_numeric(df[f], errors="coerce").astype("float64")
+        if f.endswith("_vol"):
+            vals = vals * MONEYFLOW_VOL_FACTOR
+        elif f.endswith("_amount"):
+            vals = vals * MONEYFLOW_AMOUNT_FACTOR
         out[f] = vals
     for c in ("ts_code", "trade_date", "available_at"):
         out[c] = out[c].astype("string")

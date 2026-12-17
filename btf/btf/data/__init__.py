@@ -20,6 +20,7 @@
     index_prices     指数日线全历史装载（index_daily 只读；ctx.index_history 数据口）
     fundamentals_pit 财务 PIT 装载（income/fina_indicator 只读；ctx.fundamental_history 数据口）
     daily_basic      daily_basic 估值全历史装载（只读；ctx.daily_basic_history 数据口）
+    moneyflow        moneyflow 资金流全历史装载（只读；ctx.moneyflow_history 数据口）
     industry         申万 L1 行业 PIT 映射（index_member_hist+index_classify；ctx.industry 数据口）
     corp_action_probe 公司行动离线清单探针（配股/缩股；corp_actions.json）
     etf_corp_actions  ETF/LOF 分红/折算事件（ADR-20）

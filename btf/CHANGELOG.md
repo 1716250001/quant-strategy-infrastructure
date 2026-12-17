@@ -7,6 +7,44 @@
 
 ### 新增（Added）
 
+- **REQ-20261217-01 回测 30 条上线自检 CI 化**：新增 `bt selfcheck`（`COMMANDS` 14→15，
+  不改 `bt check` 10 项）与独立工具 `tools/selfcheck_backtest.py`（同一实现
+  `btf.app.run_selfcheck`，双入口同参数输出逐字节一致）。纯计算模块
+  `btf/analytics/selfcheck.py`（`SELFCHECK_ITEMS` 30 条矩阵单一真源；AST 静态 lint：
+  `FULL_SAMPLE_STAT`/`SCALER_FIT`/`WINSORIZE_FULL`/`ROLLING_NO_MIN_PERIODS`/
+  `BFILL_FFILL`/`ADJ_PRICE_FIELD`（策略源）/`PARSE_ERROR`；证据/签字/推断项 #16–#30
+  判定；零 IO）；台账 `btf/experiment/ledger.py`（append-only JSONL、`O_CREAT|O_EXCL`
+  锁+重试+fsync、坏行 fail-loud、`compute_n` narrow/broad/used=max，缺失不默认 N=1）
+  与 `tools/log_experiment.py`；新增 `config/paths.py` 常量
+  `SELFCHECK_DIR`/`SIGNOFF_DIR`/`EXPERIMENT_LOG_DIR`/`EXPERIMENT_LOG_PATH`（全部由
+  `OUTPUT_DIR` 派生，不新增环境变量）；白名单基线 `tools/selfcheck_whitelist.json`。
+  报告 `viz/report.py::ReportBuilder(..., selfcheck=None)` 为 **opt-in** 注入章节
+  （默认 HTML 逐字节不变；`bt report --selfcheck|--selfcheck-report`；app 层读
+  `selfcheck_report.json` 注入，viz 仍不 import analytics/experiment）。证据目录
+  `回测产物/selfcheck/<run_id>/evidence/`（junit*.xml / walkforward_report.json /
+  optimize_report.json / nested_cv.json / fill_policy.json / coverage_report.json /
+  na_*.json / capacity_curve.json / tca_calibration.json / exit_policy.json /
+  paper_live.json / dsr_limitations.json / 可选 lint_whitelist.json），签字目录
+  `回测产物/signoff/<run_id>/*.json`（`signoff.v1`：只读校验、不生成/不补签；过期默认
+  +180 天；`--as-of` 判定）。**局限**：文件级电子签字可被伪造，仅做结构/时效/证据
+  存在性校验，由人工评审兜底；nested CV/容量曲线/真实 TCA/退出机制/纸面实盘/保证金
+  引擎本单不建实现，以 FAIL/WAIVED/NOT_APPLICABLE + 书面理由+证据+签字收口。
+  新增 10 个测试文件（`tests/unit/test_selfcheck_*`、`test_ledger.py`、
+  `tests/integration/test_selfcheck_cli.py`）+ 改 `test_cli_commands.py`/
+  `test_viz_report.py`；btf 测试 1511→1681（非 L5 1489→1659；首轮 1674/1652，R1-1/R1-2 返工 +7 例后实测 1681/1659）。
+- **REQ-20261217-02 Wayland C1/C2 残留补全（moneyflow 访问器 + dv_ttm + T+1 对齐 +
+  OBS-20261217-01~03 清零）**：新增只读访问器
+  `ctx.moneyflow_history(symbol, end, n_bars, field="net_mf_amount")`（数据源
+  `moneyflow`；loader `btf/data/moneyflow.py::MoneyflowLoader`：run 级单例、构造
+  零 IO、按 `(symbol, field)` 缓存、`available_at = trade_date`（T 日 EOD）、
+  白名单 18 数值列 `MONEYFLOW_FIELDS` 与 `config.MONEYFLOW_PIT_FIELDS` 双源同源；
+  单位取 `tables_meta.MONEYFLOW.conversions` 单一真源：`*_vol` ×100 手→股、
+  `*_amount` ×10000 万元→元；缺值 `None` 保留行位；缺年文件/缺列/重复
+  `trade_date`/非法日期 fail-loud）；`common.reader.read_moneyflow_pit` 同口径
+  对拍（CF8）。`daily_basic` 白名单 +`dv_ttm`（百分数原值不换算）。`tables_meta.
+  MONEYFLOW.conversions` 扩为全 18 字段换算；`EXTRA_TABLES_ALLOWED` 8 → 9
+  （+`moneyflow`，与 Schema `enum` 双源同源）；`Engine` / `runtime._run_engine`
+  注入第四个 loader。
 - **REQ-20261216-01 Wayland PIT 特征库 + btf 基本面/行业访问器**：`StrategyContext`
   新增三个只读访问器——`fundamental_history(symbol, end, n_bars, fields)`
   （`income` / `fina_indicator`；`available_at = ann_date + 1 SSE 交易日`；
@@ -119,6 +157,25 @@
 
 ### 变更（Changed）
 
+- **REQ-20261217-02 C1/C2 残留补全（口径/性能/门禁）**：
+  ① `btf/data/fundamentals.py::roe_pit_of` 由 **T+0**（`ann_date ≤ date`）对齐到
+  **T+1**（`ann_date` 下一 SSE 交易日 ≤ date，与 `fundamental_history` 同口径；
+  公告日恰为调仓日时旧版可见、新版顺延，历史 v77 L2 结论须按新口径复核后再引用）；
+  ② `FundamentalPitLoader` / `DailyBasicLoader` / `MoneyflowLoader` 正常路径去掉
+  逐年前置 `schema_names` 双开（缺列异常分支保留 fail-loud），`income` 冷启动实测
+  1.846s → 0.283s（暖页缓存态；37 次冗余 schema 读已消除）；
+  ③ `fina_indicator` 重复键检查行集扩至「该 symbol 全部 `end_date` 合法原始行」
+  （与 `common.reader` 对齐，坏 `ann_date` 行不再掩盖重复）；
+  ④ `common.reader.read_daily_basic_pit` 谓词下推 `ts_code == code`、as_of 早于
+  1990 分区起点返回同列空表（修 `pd.concat([])` 边缘错误）；`read_moneyflow_pit`
+  同构（as_of 早于 2008 返回同列空表）；
+  ⑤ `REVENUE_YOY_*` 常量单源至 `config/tables.py` §7f（`common/factor_value.py`
+  仅引用，CF2 断言两处一致）；
+  ⑥ IO 单一入口 6 处既有违例清零（`btf/app/services.py` / `btf/data/adjust.py` /
+  `btf/data/feed.py` / `btf/optimize/grid.py` 经 `btf.data.core` 的
+  `data_stamp`/`table_files`/`ReaderError`/`YearTableStore` 转发）；
+  `tools/check_io_boundary.py` 新增 `--scan`（可与 `--self-test` 同跑），
+  `bt check` 第 9 项改为 `--self-test --scan` 双跑（正式扫描入门禁）。
 - **全仓 `ruff format`（btf 238 文件，总计 377）**：纯格式化、无逻辑变更；
   11 个单 BOM 文件按 `gate.py` 豁免，裸 `ruff format --check` 的告警属已知豁免。
 - **`mirror_json` 退役**：注册名保留，工厂/装配抛 `ConfigError("…已退役")`；

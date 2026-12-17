@@ -271,17 +271,18 @@ def _shm_plan(config: Mapping[str, Any]) -> tuple[Path, list[int]] | None:
     if len(years) < _SHM_MIN_YEARS:
         logger.warning("shm：跳过（年份 %d < %d）", len(years), _SHM_MIN_YEARS)
         return None
-    import pyarrow.parquet as pq
+    from btf.data.core import YearTableStore
 
+    store = YearTableStore(root=root)
     # 估算口径：parquet 元数据的 `total_byte_size` 是**压缩后**（a1 12 年 daily
     # 只 368 MB，实际内存 1,008.7 MB）；改用「行数 × 每行字节」（§225-A）。
+    # REQ-20261217-02（OBS-20261217-01）：行数经 core.file_metas（不直呼
+    # pyarrow.parquet；业务侧只经 core 取数）。
     est = 0
     for table in _SHM_TABLE_SPECS:
         per_row = _SHM_BYTES_PER_ROW[table]
-        for y in years:
-            p = root / table / f"{y}.parquet"
-            if p.is_file():
-                est += int(pq.read_metadata(p).num_rows) * per_row
+        for fm in store.file_metas(table, years=years):
+            est += int(fm.num_rows) * per_row
     if est <= _SHM_MIN_BYTES:
         logger.warning(
             "shm：跳过（年份 %d、预计 %.0f MB < %d MB）",
@@ -307,8 +308,10 @@ def _shm_create(config: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
 
     import pyarrow as pa
     import pyarrow.ipc as ipc
-    import pyarrow.parquet as pq
 
+    from btf.data.core import YearTableStore
+
+    store = YearTableStore(root=root)
     spec: dict[str, Any] = {"root": str(root.resolve()), "tables": []}
     kept: list[Any] = []
 
@@ -324,11 +327,10 @@ def _shm_create(config: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
         per_row = _SHM_BYTES_PER_ROW[table]
         rows: list[int] = []
         too_big: int | None = None
-        for y in years:
-            p = root / table / f"{y}.parquet"
-            if not p.is_file():
-                continue
-            if int(pq.read_metadata(p).num_rows) * per_row > _SHM_MAX_TABLE_BYTES:
+        # REQ-20261217-02（OBS-20261217-01）：文件/行数经 core，不直呼 pyarrow.parquet
+        for fm in store.file_metas(table, years=years):
+            y = int(fm.stem)
+            if int(fm.num_rows) * per_row > _SHM_MAX_TABLE_BYTES:
                 too_big = y
                 break
             rows.append(y)
@@ -340,8 +342,9 @@ def _shm_create(config: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
         segs: list[Any] = []
         try:
             for year in rows:
-                path = root / table / f"{year}.parquet"
-                table_obj = pq.read_table(path, columns=list(cols))
+                table_obj = store.read_file(table, year=year, columns=list(cols))
+                if table_obj is None:
+                    continue
                 # 先预演一次得到精确字节数（shm 段尺寸必须给定）；再原地直写
                 # （预演与直写逐字节一致：同一 schema 与同一表）
                 pre = pa.BufferOutputStream()

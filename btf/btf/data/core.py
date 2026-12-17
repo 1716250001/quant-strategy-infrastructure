@@ -31,7 +31,40 @@ import pyarrow.compute as pc
 from btf.config.paths import MARKET_DATA_DIR
 from btf.data.tables_meta import TABLES
 
-__all__ = ["YearTableStore", "day_index", "sort_by_date_int32"]
+__all__ = [
+    "ReaderError",  # noqa: F822  # 惰性转发（模块 __getattr__）
+    "YearTableStore",
+    "data_stamp",
+    "day_index",
+    "sort_by_date_int32",
+    "table_files",
+]
+
+#: 仅允许触磁盘的两个模块（契约 9）之外的业务模块**只经本模块**取数
+_IO_OWNERS = ("btf/data/parquet_reader.py", "btf/data/core.py")
+
+
+def data_stamp(root: Path | str) -> tuple[int, int, str]:
+    """主库版本戳（转发 `parquet_reader.data_stamp`；业务侧只经 core）。"""
+    from btf.data import parquet_reader as pr
+
+    return pr.data_stamp(root)
+
+
+def table_files(table: str, root: Path | str, *, years: Sequence[int] | None = None) -> list[Path]:
+    """表文件清单（转发 `parquet_reader.table_files`；业务侧只经 core）。"""
+    from btf.data import parquet_reader as pr
+
+    return pr.table_files(table, root, years=years)
+
+
+def __getattr__(name: str):
+    """惰性转发 `parquet_reader.ReaderError`（避免 core 顶层 import 成环）。"""
+    if name == "ReaderError":
+        from btf.data import parquet_reader as pr
+
+        return pr.ReaderError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def sort_by_date_int32(table, date_col: str = "trade_date"):

@@ -183,7 +183,28 @@ MONEYFLOW = TableMeta(
     date_col="trade_date",
     start="20080102",
     pk=("ts_code", "trade_date"),
-    conversions=(UnitConversion("net_mf_amount", 10000.0, "万元", "元"),),
+    # REQ-20261217-02：全字段单位换算（vol 手→股 ×100；amount 万元→元 ×10000），
+    # 与 config/tables.py §7f MONEYFLOW_VOL_FACTOR / MONEYFLOW_AMOUNT_FACTOR 双源同源
+    conversions=(
+        UnitConversion("buy_sm_vol", 100.0, "手", "股"),
+        UnitConversion("buy_sm_amount", 10000.0, "万元", "元"),
+        UnitConversion("sell_sm_vol", 100.0, "手", "股"),
+        UnitConversion("sell_sm_amount", 10000.0, "万元", "元"),
+        UnitConversion("buy_md_vol", 100.0, "手", "股"),
+        UnitConversion("buy_md_amount", 10000.0, "万元", "元"),
+        UnitConversion("sell_md_vol", 100.0, "手", "股"),
+        UnitConversion("sell_md_amount", 10000.0, "万元", "元"),
+        UnitConversion("buy_lg_vol", 100.0, "手", "股"),
+        UnitConversion("buy_lg_amount", 10000.0, "万元", "元"),
+        UnitConversion("sell_lg_vol", 100.0, "手", "股"),
+        UnitConversion("sell_lg_amount", 10000.0, "万元", "元"),
+        UnitConversion("buy_elg_vol", 100.0, "手", "股"),
+        UnitConversion("buy_elg_amount", 10000.0, "万元", "元"),
+        UnitConversion("sell_elg_vol", 100.0, "手", "股"),
+        UnitConversion("sell_elg_amount", 10000.0, "万元", "元"),
+        UnitConversion("net_mf_vol", 100.0, "手", "股"),
+        UnitConversion("net_mf_amount", 10000.0, "万元", "元"),
+    ),
     note="个股资金流向；v7.7 买点双条件（MVP，H1）；起点 2008-01-02（终审 E4）",
 )
 FINA_INDICATOR = TableMeta(
@@ -327,10 +348,10 @@ TABLES: dict[str, TableMeta] = {
 }
 
 #: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22；
-#: REQ-20261216-01 扩为 8 表）：
+#: REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +`moneyflow`）：
 #: 策略可经 ctx 访问器（`index_history` / `valuation_history` /
-#: `fundamental_history` / `daily_basic_history` / `industry`）或权重注入到达、
-#: 但**不在基础表集内**的外部输入表。新增访问器须同步扩
+#: `fundamental_history` / `daily_basic_history` / `moneyflow_history` /
+#: `industry`）或权重注入到达、但**不在基础表集内**的外部输入表。新增访问器须同步扩
 #: 此常量 **与** `schemas/backtest.v1.json` 的 `enum`，否则 `extra_tables` 无法
 #: 声明（单测 T9 双向断言防两处漂移）。声明即契约：表缺失/零行 ⇒ 装配期拒跑。
 EXTRA_TABLES_ALLOWED = frozenset(
@@ -343,6 +364,7 @@ EXTRA_TABLES_ALLOWED = frozenset(
         "index_dailybasic",
         "index_member_hist",
         "index_weight",
+        "moneyflow",
     }
 )
 

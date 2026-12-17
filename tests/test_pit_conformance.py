@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""REQ-20261216-01 CF1-CF7：btf loader 与 common.reader 跨实现逐位对拍。
+"""REQ-20261216-01 CF1-CF7 + REQ-20261217-02 CF8：btf loader 与 common.reader 跨实现对拍。
 
-离线用例（CF1/CF2）无 IO；真实只读用例（CF3-CF7）标 @pytest.mark.slow。
+离线用例（CF1/CF2）无 IO；真实只读用例（CF3-CF8）标 @pytest.mark.slow。
 不写 D:\\全量数据，不写真实 数据\\factor_value。
 """
 
@@ -22,7 +22,9 @@ if _BTF_ROOT not in sys.path:
 from btf.data import daily_basic as btf_db  # noqa: E402
 from btf.data import fundamentals_pit as btf_fp  # noqa: E402
 from btf.data import industry as btf_ind  # noqa: E402
+from btf.data import moneyflow as btf_mf  # noqa: E402
 from btf.data.tables_meta import DAILY_BASIC as BTF_DAILY_BASIC  # noqa: E402
+from btf.data.tables_meta import MONEYFLOW as BTF_MONEYFLOW  # noqa: E402
 from btf.domain.types import TradingDate as BtfTradingDate  # noqa: E402
 
 INCOME_EXPECTED_FIELDS = {
@@ -75,6 +77,30 @@ def test_cf2_constants_and_unit_conversion():
     assert conversions.get("total_mv") == 10000.0
     assert btf_db.UNIT_FACTORS == conversions
     assert config.DAILY_BASIC_TOTAL_MV_FACTOR == 10000.0
+    # REQ-20261217-02：dv_ttm 已在两侧白名单（且无换算 = ×1.0）
+    assert "dv_ttm" in config.DAILY_BASIC_PIT_FIELDS
+    assert btf_db.UNIT_FACTORS.get("dv_ttm", 1.0) == 1.0
+    # REQ-20261217-02：moneyflow 两侧白名单 / 起点 / 换算 双源对拍
+    assert btf_mf.MONEYFLOW_FIELDS == config.MONEYFLOW_PIT_FIELDS
+    assert BTF_MONEYFLOW.start == config.MONEYFLOW_START_DATE
+    assert config.MONEYFLOW_START_DATE == "20080102"
+    assert config.MONEYFLOW_PARTITION_START == 2008
+    mf_conv = {c.field: c.factor for c in BTF_MONEYFLOW.conversions}
+    assert set(mf_conv) == set(config.MONEYFLOW_PIT_FIELDS)
+    assert btf_mf.UNIT_FACTORS == mf_conv
+    for f in config.MONEYFLOW_PIT_FIELDS:
+        expect = (
+            config.MONEYFLOW_VOL_FACTOR if f.endswith("_vol") else config.MONEYFLOW_AMOUNT_FACTOR
+        )
+        assert mf_conv[f] == expect, f
+    assert config.MONEYFLOW_VOL_FACTOR == 100.0
+    assert config.MONEYFLOW_AMOUNT_FACTOR == 10000.0
+    # OBS-20261217-03：REVENUE_YOY_* 单源（common.factor_value == config.tables）
+    assert fv.REVENUE_YOY_FACTOR_NAME == config.REVENUE_YOY_FACTOR_NAME
+    assert fv.REVENUE_YOY_FACTOR_VERSION_DEFAULT == config.REVENUE_YOY_FACTOR_VERSION_DEFAULT
+    assert fv.REVENUE_YOY_SOURCE_FIELD == config.REVENUE_YOY_SOURCE_FIELD
+    assert fv.REVENUE_YOY_FACTOR_VERSION_RE.match(config.REVENUE_YOY_FACTOR_VERSION_DEFAULT)
+    assert not fv.REVENUE_YOY_FACTOR_VERSION_RE.match("revenue_yoy.v1x")
 
 
 # ============================================================
@@ -235,7 +261,7 @@ def test_cf6_industry_loader_matches_reader():
 def test_cf7_daily_basic_loader_matches_reader():
     root = config.MARKET_DATA_DIR
     loader = btf_db.DailyBasicLoader(root=Path(root))
-    fields = ["pe_ttm", "pb", "total_mv", "turnover_rate"]
+    fields = ["pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm"]
     df = reader.read_daily_basic_pit("000001.SZ", "20261216", fields=fields, root=root)
     last = df.iloc[-1]
     assert str(last["trade_date"]) == "20261216"
@@ -260,3 +286,49 @@ def test_cf7_daily_basic_loader_matches_reader():
     d2, v2 = loader("000002.SZ", "pe_ttm")
     i2 = {d.to_ymd(): i for i, d in enumerate(d2)}["20261216"]
     assert v2[i2] is None
+
+
+# ============================================================
+# CF8（REQ-20261217-02）：moneyflow btf loader vs common.reader
+# ============================================================
+@pytest.mark.slow
+def test_cf8_moneyflow_loader_matches_reader():
+    root = config.MARKET_DATA_DIR
+    loader = btf_mf.MoneyflowLoader(root=Path(root))
+    fields = ["buy_sm_vol", "buy_sm_amount", "net_mf_vol", "net_mf_amount"]
+    df = reader.read_moneyflow_pit("000001.SZ", "20261216", fields=fields, root=root)
+    last = df.iloc[-1]
+    assert str(last["trade_date"]) == "20261216"
+    for field in fields:
+        dates, values = loader("000001.SZ", field)
+        idx = {d.to_ymd(): i for i, d in enumerate(dates)}["20261216"]
+        assert values[idx] == pytest.approx(float(last[field]), rel=1e-12)
+
+    # 全序列逐点对拍（日期 + 值；NaN 两侧 None）：000001.SZ net_mf_amount
+    dates, values = loader("000001.SZ", "net_mf_amount")
+    full = reader.read_moneyflow_pit(
+        "000001.SZ", "20261216", fields=["net_mf_amount"], root=root
+    )
+    assert [d.to_ymd() for d in dates] == [str(x) for x in full["trade_date"]]
+    for v, rv in zip(values, full["net_mf_amount"], strict=True):
+        if pd.isna(rv):
+            assert v is None
+        else:
+            assert v == pytest.approx(float(rv), rel=1e-12)
+
+    # ETF：btf ((), ()) vs common 空 DataFrame
+    assert loader("510300.SH", "net_mf_amount") == ((), ())
+    assert reader.read_moneyflow_pit(
+        "510300.SH", "20261216", fields=["net_mf_amount"], root=root
+    ).empty
+
+    # 缺值点两侧均 None/NaN（行位保留）：600774.SH @20100104 net_mf_amount
+    d3, v3 = loader("600774.SH", "net_mf_amount")
+    i3 = {d.to_ymd(): i for i, d in enumerate(d3)}["20100104"]
+    assert v3[i3] is None
+    df3 = reader.read_moneyflow_pit(
+        "600774.SH", "20100131", fields=["net_mf_amount"], root=root
+    )
+    rows3 = df3[df3["trade_date"] == "20100104"]
+    assert len(rows3) == 1
+    assert pd.isna(rows3.iloc[0]["net_mf_amount"])

@@ -5,20 +5,28 @@
     daily_basic   每日估值（pe_ttm / pb / dv_ttm / close / total_mv）
                   —— 按 trade_date 精确取数，**原生 PIT**（无前视）
     fina_indicator 财务指标（roe_waa + ann_date + end_date）
-                  —— **PIT 过滤：ann_date ≤ 回测日**，且只取年报（end_date 尾 1231）
+                  —— **PIT 过滤：available_at = ann_date 的下一 SSE 交易日 ≤ 回测日**
+                  （REQ-20261217-02：由 T+0 `ann_date ≤ date` 对齐到与
+                  `fundamental_history` / `common.reader` 一致的 T+1 口径），
+                  且只取年报（end_date 尾 1231）
 
 口径对齐（与 md_core/screening.py::screen_stocks_v75 的差异**显式留痕**）：
     - 估值口径一致：pe_ttm>0 且 <pe_max；pb<pb_max；roe_waa>roe_min；
       dv_ttm>dv_min，**roe/dv 为百分数**（与镜像 JSON units 一致）；
     - **ROE PIT 不同**：md_core 用"缓存里最新年报"（建库时点视角，历史日
-      含前视），本模块按 **ann_date ≤ date** 过滤（真正 PIT）——同日对账
+      含前视），本模块按 **T+1 可见**过滤（真正 PIT）——同日对账
       时两者一致，**历史回测日可能分化**，报告须披露；
+      **口径变更留痕（REQ-20261217-02）**：旧版为 T+0（ann_date ≤ date），
+      若某调仓日恰好是年报公告日，旧版当日即可见、新版顺延到下一交易日；
+      该变更会改变 v7.7 L2 硬筛在「公告日恰为调仓日」时的选股，历史 v77
+      结论须按新口径复核后再引用；
     - exclude_bj：代码后缀 `.BJ` 排除（与 md_core 一致）；
     - 无 ST/停牌/上市天数过滤（与 md_core 一致）。
 """
 
 from __future__ import annotations
 
+import bisect
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -117,10 +125,49 @@ def daily_basic_of(
     return _db_year_slice(root, date_ymd, tuple(columns))
 
 
+#: SSE 开市日缓存（键=resolved root；trade_cal 是静态小表，进程内一次读）
+_OPEN_DAYS_CACHE: dict[str, list[str]] = {}
+
+
+def _sse_open_days(root: Path) -> list[str]:
+    """SSE 开市日升序（`trade_cal` 只经 core 读取；供 T+1 available_at 计算）。"""
+    key = str(root.resolve())
+    cached = _OPEN_DAYS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    table = _store(root).read_file("trade_cal", columns=["exchange", "cal_date", "is_open"])
+    if table is None or table.num_rows == 0:
+        raise RuntimeError(f"trade_cal 不可用（root={root}）——roe_pit_of 无法计算 T+1")
+    days = set()
+    for ex, cal, is_open in zip(
+        table.column("exchange").to_pylist(),
+        table.column("cal_date").to_pylist(),
+        table.column("is_open").to_pylist(),
+        strict=True,
+    ):
+        if str(ex).strip() != "SSE":
+            continue
+        try:
+            op = int(float(str(is_open).strip()))
+        except (TypeError, ValueError):
+            continue
+        if op == 1 and cal is not None:
+            days.add(str(cal).strip())
+    if not days:
+        raise RuntimeError(f"trade_cal 无 SSE 开市日（root={root}）——roe_pit_of 无法计算 T+1")
+    out = sorted(days)
+    _OPEN_DAYS_CACHE[key] = out
+    return out
+
+
 def roe_pit_of(
     date_ymd: str, root: Path | None = None, *, lookback_years: int = 3
 ) -> dict[str, tuple[float, str]]:
-    """PIT 年报 ROE：{ts_code: (roe_waa, end_date)}（ann_date ≤ date 的最新年报）。
+    """PIT 年报 ROE：{ts_code: (roe_waa, end_date)}（T+1 可见的最新年报）。
+
+    `available_at = ann_date 的下一 SSE 交易日`（REQ-20261217-02 对齐
+    `fundamental_history` / `common.reader` 的 T+1 口径；旧版为 T+0
+    `ann_date ≤ date`，口径变更影响见模块 docstring）。
 
     fina_indicator 按 end_date 分年存储；PIT 需按 **ann_date** 过滤，故读取
     [date-lookback_years, date] 的年文件后在内存过滤（年报公告最迟次年 4-5 月）。
@@ -128,8 +175,8 @@ def roe_pit_of(
     **P-2（19 号 §217-B）**：原实现在 `for row in table.to_pylist()` 里逐行比较
     （tt 9.62 s / 十几万行物化）——现改为 Arrow 向量化：`pc.filter` 掉未公告/
     非年报/空值行 → `group_by(ts_code).max(end_date)` → 只物化「每 code 最新
-    年报」行（~5,700 行）。**口径逐条保持**（ann≤date、end 尾 1231、roe/code
-    非空、roe 转 float、同 end 重复行保留首行）。
+    年报」行（~5,700 行）。**口径逐条保持**（ann T+1 可见、end 尾 1231、
+    roe/code 非空、roe 转 float、同 end 重复行保留首行）。
     方案 B（ann_date 水位记忆化）实测**净负收益**（a1 的调仓日都跨公告期，
     水位几乎每次变化 ⇒ 只多付一次轻量读），故不入库。
     """
@@ -149,6 +196,21 @@ def roe_pit_of(
     ts = pc.cast(table.column("ts_code"), pa.string())
     ann = pc.cast(table.column("ann_date"), pa.string())
     end = pc.cast(table.column("end_date"), pa.string())
+    # T+1 可见：ann_date 的下一 SSE 交易日 ≤ date_ymd（按唯一 ann 值预计算）
+    open_days = _sse_open_days(root)
+    visible_ann: list[str] = []
+    for raw_ann in pc.unique(ann).to_pylist():
+        if raw_ann is None:
+            continue
+        a = str(raw_ann).strip()
+        if len(a) != 8 or not a.isdigit():
+            continue
+        pos = bisect.bisect_right(open_days, a)
+        if pos < len(open_days) and open_days[pos] <= date_ymd:
+            visible_ann.append(a)
+    if not visible_ann:
+        return {}
+    ann_visible = pc.is_in(ann, value_set=pa.array(visible_ann, type=pa.string()))
     # 语义与逐行版一致：null 一律跳过（原 `str(row.get(...) or "")` → 空串跳过）
     cond = pc.and_(
         pc.and_(pc.is_valid(ts), pc.is_valid(ann)),
@@ -156,10 +218,7 @@ def roe_pit_of(
             pc.is_valid(end),
             pc.and_(
                 pc.is_valid(table.column("roe_waa")),
-                pc.and_(
-                    pc.less_equal(ann, pa.scalar(date_ymd, pa.string())),
-                    pc.ends_with(end, pattern="1231"),
-                ),
+                pc.and_(ann_visible, pc.ends_with(end, pattern="1231")),
             ),
         ),
     )  # 年报识别（_is_annual）

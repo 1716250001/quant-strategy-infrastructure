@@ -12,8 +12,9 @@
   `bisect_right` 完成。
 - **缓存归属**：键 `(symbol, field)`，值是不可变 tuple；由 `runtime._run_engine`
   每次 run 构造一个实例（ctx 每 bar 重建，缓存放 ctx 会逐日重读年文件）。
-- **字段白名单**：`DAILY_BASIC_FIELDS`（`pe_ttm / pb / total_mv / turnover_rate`，
-  与 `config.DAILY_BASIC_PIT_FIELDS` 一致：CF2）；非白名单 → `ValueError`。
+- **字段白名单**：`DAILY_BASIC_FIELDS`（`pe_ttm / pb / total_mv / turnover_rate /
+  dv_ttm`，与 `config.DAILY_BASIC_PIT_FIELDS` 一致：CF2）；非白名单 → `ValueError`。
+  `dv_ttm` 为百分数原值（与 `dv_ratio` 同单位，不做换算）。
 - **单位换算**：取 `tables_meta.DAILY_BASIC.conversions` 单一真源
   （`total_mv` ×10000 → 元；其余 ×1.0）。
 - **缺失语义**：某行值缺失 → `None`（**保留行位**）；0/负值不剔除；该 symbol
@@ -48,7 +49,7 @@ __all__ = [
 #: 数据表（`tables_meta` 已登记：BY_YEAR，主键 `ts_code+trade_date`）
 _TABLE = DAILY_BASIC.name
 #: 字段白名单（与 config.DAILY_BASIC_PIT_FIELDS 一致；顺序即文档展示序）
-DAILY_BASIC_FIELDS: tuple[str, ...] = ("pe_ttm", "pb", "total_mv", "turnover_rate")
+DAILY_BASIC_FIELDS: tuple[str, ...] = ("pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
 #: 单位换算（单一真源：tables_meta.DAILY_BASIC.conversions；缺省 ×1.0）
 UNIT_FACTORS: dict[str, float] = {c.field: c.factor for c in DAILY_BASIC.conversions}
 
@@ -122,18 +123,22 @@ class DailyBasicLoader:
         rows: list[tuple[TradingDate, float | None]] = []
         for stem in years:
             year = int(stem)
-            names = store.schema_names(_TABLE, year=year)
-            if not names:
-                continue  # 年文件在枚举后被移走：按「该年无数据」跳过
-            missing = [c for c in columns if c not in names]
-            if missing:
-                raise DailyBasicDataError(
-                    f"表 {_TABLE} 年文件 {year}.parquet 缺列 {missing}（实列：{', '.join(names)}）"
-                )
-            table = store.read_year_where(_TABLE, year, columns, [sym])
+            # OBS-20261217-02 / REQ-20261217-02：不再逐年前置 schema_names（与
+            # read_year_where 双开文件）；缺列时在异常分支回读 schema 报 fail-loud。
+            try:
+                table = store.read_year_where(_TABLE, year, columns, [sym])
+            except Exception as exc:
+                names = store.schema_names(_TABLE, year=year)
+                missing = [c for c in columns if c not in names]
+                if missing:
+                    raise DailyBasicDataError(
+                        f"表 {_TABLE} 年文件 {year}.parquet 缺列 {missing}"
+                        f"（实列：{', '.join(names)}）"
+                    ) from exc
+                raise
             self.load_count += 1
             if table is None or not table.num_rows:
-                continue
+                continue  # 无文件 / 年文件被移走 / 该年无该标的行为
             for code, day, value in zip(
                 table.column("ts_code").to_pylist(),
                 table.column("trade_date").to_pylist(),

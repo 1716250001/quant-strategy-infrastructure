@@ -39,16 +39,21 @@ __all__ = [
     "RunDetail",
     "RunOutcome",
     "RunSummary",
+    "SelfCheckError",
     "adhoc_run",
     "assemble_assumptions",
     "build_dataset",
     "build_report_file",
     "cold_backup",
+    "collect_lint_sources",
     "data_axis_problems",
+    "default_selfcheck_report_path",
     "filter_btf_env",
+    "format_selfcheck_json",
     "freeze_dataset",
     "freeze_payload",
     "list_runs",
+    "load_selfcheck_report",
     "parse_override_value",
     "parse_overrides",
     "quality_blocking_findings",
@@ -57,8 +62,13 @@ __all__ = [
     "run_detail",
     "run_gate_check",
     "run_mc",
+    "run_selfcheck",
     "run_walk_forward",
 ]
+
+
+class SelfCheckError(ValueError):
+    """回测 30 条自检的用法/IO 错误（CLI 映射退出码 2）。"""
 
 
 @dataclass(frozen=True)
@@ -151,7 +161,7 @@ def run_data_quality(
     时必须 WARN/JSON 披露（铁律新 16），不得静默按板块上限判。
     """
     from btf.config.paths import MARKET_DATA_DIR
-    from btf.data.parquet_reader import ReaderError, table_files
+    from btf.data.core import ReaderError, table_files
     from btf.data.quality import run_checks
 
     base = Path(root) if root else MARKET_DATA_DIR
@@ -469,14 +479,22 @@ def build_report_file(
     *,
     out: str | Path | None = None,
     out_dir: str | Path | None = None,
+    selfcheck_path: str | Path | None = None,
 ) -> Path:
-    """由产物再生成 HTML 报告（幂等；返回写盘路径）。"""
+    """由产物再生成 HTML 报告（幂等；返回写盘路径）。
+
+    `selfcheck_path`（**opt-in**，REQ-20261217-01）：传入时读取
+    `selfcheck_report.json` 并注入「回测自检」章节；不传 ⇒ HTML 与旧版逐字节一致。
+    """
     from btf.runtime import BTFRuntime, make_store
     from btf.viz.report import ReportBuilder
 
     store = make_store(out_dir)
     bundle = BTFRuntime().load_run(run_id, store=store)
-    html = ReportBuilder(bundle, assemble_assumptions(store, bundle)).build()
+    selfcheck_data = load_selfcheck_report(selfcheck_path) if selfcheck_path is not None else None
+    html = ReportBuilder(
+        bundle, assemble_assumptions(store, bundle), selfcheck=selfcheck_data
+    ).build()
     target = Path(out) if out else Path(store.run_dir(run_id)) / "report.html"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(html, encoding="utf-8")
@@ -1011,3 +1029,334 @@ def run_detail(
         manifest=manifest.to_dict(),
         metrics=dict(store.read_metrics(run_id)),
     )
+
+
+# ─────────────────────────────────────────────────────────────
+# 回测 30 条自检（REQ-20261217-01）：编排（只读产物 + 写报告）
+# ─────────────────────────────────────────────────────────────
+#: lint 扫描排除目录名（§3.8：tests/tools/benchmarks/__pycache__/btf_datasets）
+_LINT_EXCLUDED_PARTS = frozenset({"tests", "tools", "benchmarks", "__pycache__", "btf_datasets"})
+
+
+def default_selfcheck_report_path(run_id: str) -> Path:
+    """默认自检报告路径：`<OUTPUT_DIR>/selfcheck/<run_id>/selfcheck_report.json`。"""
+    from btf.config.paths import SELFCHECK_DIR
+
+    return SELFCHECK_DIR / run_id / "selfcheck_report.json"
+
+
+def format_selfcheck_json(report: Mapping[str, Any]) -> str:
+    """自检报告规范 JSON 文本（确定性：sort_keys + indent=2 + 结尾换行）。"""
+    return json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
+def load_selfcheck_report(path: str | Path) -> dict[str, Any]:
+    """读取 `selfcheck.v1` 报告（缺失 → FileNotFoundError；非法 → ValueError）。"""
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"自检报告不存在：{target}")
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"自检报告不可解析：{target}：{exc}") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != "selfcheck.v1":
+        raise ValueError(f"自检报告 schema 非法（期望 selfcheck.v1）：{target}")
+    return data
+
+
+def collect_lint_sources(
+    run_cfg: Mapping[str, Any] | None,
+    scan_roots: Sequence[str | Path] = (),
+    *,
+    package_root: str | Path | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """收集 lint 扫描源码（只读；不 import 被扫模块）。
+
+    返回 `(sources, scan)`：
+      - 仓内包：`<repo_root>/btf/**/*.py` + `<repo_root>/examples/**/*.py`
+        （排除 tests/tools/benchmarks/__pycache__/btf_datasets）→ 标签 `btf/...`/`examples/...`；
+      - `--scan-root` 追加目录（同排除规则）→ 标签 `scan/<root名>/<rel>`；
+      - 仓外策略：manifest `run.strategy`（module:Class）+ `run.strategy_paths`
+        → 标签 `strategy/<module 路径>.py`；找不到 ⇒ `strategy_source_missing=True`。
+    """
+    pkg_root = (
+        Path(package_root) if package_root is not None else Path(__file__).resolve().parents[2]
+    )
+    sources: dict[str, str] = {}
+    strategy_files = 0
+    strategy_missing = False
+
+    def _collect_dir(root: Path, label_prefix: str) -> None:
+        if not root.is_dir():
+            return
+        for py in sorted(root.rglob("*.py")):
+            rel = py.relative_to(root)
+            if any(part in _LINT_EXCLUDED_PARTS for part in rel.parts):
+                continue
+            try:
+                text = py.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise SelfCheckError(f"扫描源不可读：{py}：{exc}") from exc
+            label = f"{label_prefix}{rel.as_posix()}"
+            sources[label] = text
+
+    _collect_dir(pkg_root / "btf", "btf/")
+    _collect_dir(pkg_root / "examples", "examples/")
+    for root in scan_roots:
+        root_p = Path(root)
+        if not root_p.is_dir():
+            raise SelfCheckError(f"--scan-root 目录不存在：{root_p}")
+        _collect_dir(root_p, f"scan/{root_p.name}/")
+
+    cfg = dict(run_cfg or {})
+    strategy = cfg.get("strategy")
+    module = str(strategy).split(":", 1)[0].strip() if strategy else ""
+    raw_paths = cfg.get("strategy_paths") or []
+    paths = [Path(p) for p in raw_paths] if isinstance(raw_paths, (list, tuple)) else []
+    found: Path | None = None
+    if module and paths:
+        rel_py = module.replace(".", "/") + ".py"
+        for base in paths:
+            candidate = base / rel_py
+            if candidate.is_file():
+                found = candidate
+                break
+    if found is None:
+        strategy_missing = True
+    else:
+        try:
+            sources[f"strategy/{module.replace('.', '/')}.py"] = found.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SelfCheckError(f"策略源不可读：{found}：{exc}") from exc
+        strategy_files = 1
+
+    scan = {
+        "scanned_files": len(sources),
+        "strategy_files": strategy_files,
+        "strategy_source_missing": strategy_missing,
+    }
+    return dict(sorted(sources.items())), scan
+
+
+def _read_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        with path.open(encoding="utf-8") as fh:
+            for lineno, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if not isinstance(data, dict):
+                    raise SelfCheckError(f"产物行非 object：{path}:{lineno}")
+                rows.append(data)
+    except json.JSONDecodeError as exc:
+        raise SelfCheckError(f"产物 JSONL 不可解析：{path}：{exc}") from exc
+    return rows
+
+
+def _parse_junit_dir(
+    evidence_root: Path,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """读取 `junit*.xml` → testcase 状态列表（解析错误进 errors）。"""
+    import xml.etree.ElementTree as ET
+
+    cases: list[dict[str, str]] = []
+    errors: list[str] = []
+    if not evidence_root.is_dir():
+        return cases, errors
+    for xml_path in sorted(evidence_root.glob("junit*.xml")):
+        try:
+            tree = ET.parse(xml_path)
+        except (ET.ParseError, OSError) as exc:
+            errors.append(f"junit XML 不可解析：{xml_path.name}：{exc}")
+            continue
+        for tc in tree.getroot().iter("testcase"):
+            classname = str(tc.attrib.get("classname") or "")
+            name = str(tc.attrib.get("name") or "")
+            status = "passed"
+            if tc.find("failure") is not None or tc.find("error") is not None:
+                status = "failed"
+            elif tc.find("skipped") is not None:
+                status = "skipped"
+            cases.append({"classname": classname, "name": name, "status": status})
+    return cases, errors
+
+
+def run_selfcheck(
+    run: str,
+    *,
+    out: str | Path | None = None,
+    out_dir: str | Path | None = None,
+    signoff_dir: str | Path | None = None,
+    evidence_dir: str | Path | None = None,
+    ledger: str | Path | None = None,
+    scan_roots: Sequence[str | Path] = (),
+    whitelist: str | Path | None = None,
+    as_of: str | None = None,
+) -> dict[str, Any]:
+    """`bt selfcheck --run <run_id|run_dir>` 核心编排（只读产物；只写 `--out` 报告）。
+
+    返回 `{"report", "out_path", "exit_code", "summary_text"}`。
+    用法/IO 错误抛 `SelfCheckError`/`OSError`（CLI 映射 rc=2）；30 条有 FAIL ⇒ rc=1。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from btf.analytics.selfcheck import evaluate, exit_code, format_summary, parse_as_of
+    from btf.config.paths import EXPERIMENT_LOG_PATH, SELFCHECK_DIR, SIGNOFF_DIR
+    from btf.experiment import ledger as ledger_mod
+    from btf.experiment.store import atomic_write_text
+
+    if as_of is None:
+        as_of = datetime.now(timezone(timedelta(hours=8), "Asia/Shanghai")).strftime("%Y-%m-%d")
+    try:
+        as_of = parse_as_of(as_of)
+    except ValueError as exc:
+        raise SelfCheckError(str(exc)) from exc
+
+    run_arg = Path(str(run))
+    run_dir: Path
+    manifest: dict[str, Any]
+    if run_arg.is_dir() and (run_arg / "manifest.json").is_file():
+        run_dir = run_arg
+        try:
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SelfCheckError(f"manifest 不可读：{run_dir / 'manifest.json'}：{exc}") from exc
+    else:
+        from btf.runtime import make_store
+
+        store = make_store(out_dir)
+        run_dir = Path(store.run_dir(str(run)))
+        manifest_path = run_dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise SelfCheckError(f"run 不存在或 manifest 不可读：{run}（{run_dir}）")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SelfCheckError(f"manifest 不可读：{manifest_path}：{exc}") from exc
+    if not isinstance(manifest, dict):
+        raise SelfCheckError("manifest 顶层须为 JSON object")
+    run_id = str(manifest.get("run_id") or run_dir.name)
+
+    metrics: dict[str, Any] = {}
+    metrics_path = run_dir / "metrics.json"
+    if metrics_path.is_file():
+        try:
+            raw_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+            metrics = dict(raw_metrics.get("metrics") or {})
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SelfCheckError(f"metrics 不可读：{metrics_path}：{exc}") from exc
+
+    snapshots = _read_jsonl_rows(run_dir / "snapshots.jsonl")
+    fills = _read_jsonl_rows(run_dir / "fills.jsonl")
+    trades = _read_jsonl_rows(run_dir / "trades.jsonl")
+    events = _read_jsonl_rows(run_dir / "events.jsonl")
+
+    evidence_root = (
+        Path(evidence_dir) if evidence_dir is not None else SELFCHECK_DIR / run_id / "evidence"
+    )
+    evidence_files_map: dict[str, Any] = {}
+    evidence_relative_files: set[str] = set()
+    if evidence_root.is_dir():
+        for p in sorted(evidence_root.rglob("*")):
+            if p.is_file() and p.stat().st_size > 0:
+                evidence_relative_files.add(p.relative_to(evidence_root).as_posix())
+        for jp in sorted(evidence_root.glob("*.json")):
+            try:
+                parsed = json.loads(jp.read_text(encoding="utf-8"))
+                evidence_files_map[jp.name] = {"ok": True, "data": parsed, "error": ""}
+            except (OSError, json.JSONDecodeError) as exc:
+                evidence_files_map[jp.name] = {
+                    "ok": False,
+                    "data": None,
+                    "error": str(exc),
+                }
+    junit_cases, junit_errors = _parse_junit_dir(evidence_root)
+
+    signoff_root = Path(signoff_dir) if signoff_dir is not None else SIGNOFF_DIR / run_id
+    signoff_entries: list[dict[str, Any]] = []
+    if signoff_root.is_dir():
+        for sp in sorted(signoff_root.glob("*.json")):
+            try:
+                parsed = json.loads(sp.read_text(encoding="utf-8"))
+                signoff_entries.append({"file": sp.name, "ok": True, "data": parsed, "error": ""})
+            except (OSError, json.JSONDecodeError) as exc:
+                signoff_entries.append(
+                    {"file": sp.name, "ok": False, "data": None, "error": str(exc)}
+                )
+
+    ledger_path = Path(ledger) if ledger is not None else EXPERIMENT_LOG_PATH
+    ledger_error: str | None = None
+    try:
+        records = ledger_mod.read_records(ledger_path)
+    except ledger_mod.LedgerError as exc:
+        ledger_error = str(exc)
+        records = []
+    run_cfg = (manifest.get("config_effective") or {}).get("run") or {}
+    strategy_name = str(run_cfg.get("strategy") or "")
+    n_stats = ledger_mod.compute_n(records, strategy=strategy_name)
+
+    sources, scan = collect_lint_sources(run_cfg, scan_roots)
+    wl_path: Path | None = None
+    wl_source = ""
+    if whitelist is not None:
+        wl_path = Path(whitelist)
+        if not wl_path.is_file():
+            raise SelfCheckError(f"白名单文件不存在：{wl_path}")
+        wl_source = wl_path.name
+    else:
+        per_run = evidence_root / "lint_whitelist.json"
+        if per_run.is_file():
+            wl_path = per_run
+            wl_source = "evidence/lint_whitelist.json"
+        else:
+            repo_wl = Path(__file__).resolve().parents[2] / "tools" / "selfcheck_whitelist.json"
+            if repo_wl.is_file():
+                wl_path = repo_wl
+                wl_source = "tools/selfcheck_whitelist.json"
+    whitelist_payload: dict[str, Any] = {
+        "source": wl_source,
+        "ok": True,
+        "data": {"schema_version": "selfcheck_whitelist.v1", "entries": []},
+        "error": "",
+    }
+    if wl_path is not None:
+        try:
+            whitelist_payload["data"] = json.loads(wl_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            whitelist_payload.update({"ok": False, "data": None, "error": str(exc)})
+
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "as_of": as_of,
+        "manifest": manifest,
+        "metrics": metrics,
+        "snapshots": snapshots,
+        "fills": fills,
+        "trades": trades,
+        "events": events,
+        "n": n_stats,
+        "ledger_error": ledger_error,
+        "junit": junit_cases,
+        "junit_errors": junit_errors,
+        "evidence": evidence_files_map,
+        "evidence_files": sorted(evidence_relative_files),
+        "signoffs": signoff_entries,
+        "sources": sources,
+        "scan": scan,
+        "whitelist": whitelist_payload,
+    }
+    report = evaluate(payload)
+    out_path = Path(out) if out is not None else default_selfcheck_report_path(run_id)
+    try:
+        atomic_write_text(out_path, format_selfcheck_json(report), fsync=True)
+    except OSError as exc:
+        raise SelfCheckError(f"自检报告写盘失败：{out_path}：{exc}") from exc
+    return {
+        "report": report,
+        "out_path": str(out_path),
+        "exit_code": exit_code(report),
+        "summary_text": format_summary(report, str(out_path)),
+    }
