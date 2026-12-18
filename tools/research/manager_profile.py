@@ -99,7 +99,7 @@ def load_factor_panel():
     f = pd.DataFrame(f)
     if f.empty:
         return f, meta
-    # outer 面板：保留 NaN（微盘(自建) 缺月首日/止于 20260922），不整行 dropna；
+    # outer 面板：保留 NaN（微盘(自建) 缺月首日（月首无行，v1 口径）），不整行 dropna；
     # 样本口径由 analyze() 按因子分层处理并显式计数。
     return f.sort_index(), meta
 

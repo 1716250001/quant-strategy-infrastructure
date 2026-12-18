@@ -36,6 +36,7 @@ main.py gap-update 现在直接调用本模块（命令名不变，定时任务�
 收尾两步（2026-10 起）
 ----------------------
 [Step 3] market_state 派生（依赖 stk_limit + daily）
+[Step 3b] micro_index 自建微盘指数全量重建（依赖 daily_basic + daily；默认开启）
 [Step 5] **事件面表周期更新通道**（2026-10-11 新增；三轮审查 E-01）：
          dividend / namechange 是 by_code 事件面表，日更全量重拉代价不可接受
          （5,900 请求/天/表），改按 config.PERIODIC_UPDATE_TARGETS 的
@@ -309,6 +310,7 @@ def run_daily_update(
     verbose=False,
     with_market_state=True,
     with_periodic=True,
+    with_micro_index=True,
 ):
     """每日增量更新。
 
@@ -321,6 +323,8 @@ def run_daily_update(
         with_periodic:     收尾是否检查**周期更新通道**（E-01：dividend /
                      namechange；未到期即零请求跳过）。`--only` 时自动关闭
                      （单表补数不该顺带跑别的通道）
+        with_micro_index:  收尾是否全量重建自建微盘指数（Step 3b；依赖
+                     daily_basic + daily 均完整更新，失败计入 fail）
     """
     if lookback is None:
         lookback = DAILY_UPDATE_LOOKBACK
@@ -495,6 +499,31 @@ def run_daily_update(
         else:
             print("\n[Step 3] 跳过 market_state（stk_limit/daily 未完成）")
 
+    # ── Step 3b: micro_index 自建微盘指数全量重建（依赖 daily_basic + daily）──
+    micro_failed = False
+    if with_micro_index and not dry_run and not only:
+        res_map = dict(results)
+        pre_ok = all(
+            n in res_map and not (res_map[n] or {}).get("failed") and not (res_map[n] or {}).get("fail")
+            for n in ("daily_basic", "daily")
+        )
+        if pre_ok:
+            print("\n[Step 3b] micro_index 自建微盘指数重建")
+            try:
+                from tools.research.build_micro_index import build as _build_micro
+
+                _tm = time.time()
+                _out = _build_micro(expect_latest=target_date)
+                print(
+                    f"  [OK] micro_index daily={len(_out['daily'])} monthly={len(_out['monthly'])}"
+                    f" 用时={time.time() - _tm:.1f}s"
+                )
+            except Exception as e:
+                micro_failed = True
+                print(f"  [ERROR] micro_index 重建失败: {type(e).__name__}: {str(e)[:160]}")
+        else:
+            print("\n[Step 3b] 跳过 micro_index（daily_basic/daily 未完整完成）")
+
     # ── 汇总 ──
     print("\n" + "=" * 78)
     print("  每日增量更新完成 — 汇总")
@@ -522,6 +551,9 @@ def run_daily_update(
             print(f"  [✗] {name:16s} {scope}  成功{rec.get('done', 0):>3d}（含部分失败）")
         else:
             print(f"  [✓] {name:16s} {scope}  成功{rec.get('done', 0):>3d}")
+    if micro_failed:
+        failed_tables.append("micro_index")
+        print("  [✗] micro_index       派生重建失败")
     elapsed = time.time() - t_all
     print(f"\n  成功={ok_n} 失败={fail_n} | 总耗时={elapsed / 60:.1f} 分钟")
     print(f"  断点文件: {cp.path}")
@@ -584,7 +616,7 @@ def run_daily_update(
             except Exception as e:
                 print(f"  [WARN] db_version 记录失败（不影响主流程）: {str(e)[:80]}")
 
-    return {"ok": ok_n, "fail": fail_n, "rows": 0}
+    return {"ok": ok_n, "fail": fail_n + (1 if micro_failed else 0), "rows": 0}
 
 
 def _report_permission_denied(dry_run=False):

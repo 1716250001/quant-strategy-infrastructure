@@ -358,7 +358,7 @@ def test_u8_cli_output(tmp_path, monkeypatch, capsys):
     assert "完整行数: 1 | 总行数: 4" in out
     for k, v in f.isna().sum().items():
         assert f"{k}={int(v)}" in out
-    assert "微盘" in out and "20260922" in out
+    assert "微盘" in out and "缺每月首个交易日" in out
     assert "相关矩阵" not in out
 
     # 矩阵/相关矩阵默认仍打印
@@ -499,14 +499,17 @@ def test_u10_real_outer_snapshot_anchor():
     assert "20160201" in f.index and "20261130" in f.index
     others = [c for c in f.columns if c != "微盘"]
     assert len(others) == 11
+    assert pd.isna(f.loc["20160201", "微盘"])  # 月首无行（Q1-A）
+    assert np.isfinite(float(f.loc["20261130", "微盘"]))  # 2026-12-18 微盘补数后锚点
     for d in ("20160201", "20261130"):
-        assert pd.isna(f.loc[d, "微盘"])
         assert np.isfinite(f.loc[d, others].astype(float).values).all()
 
     snap = _snapshot_dates()
     assert len(snap) == 2629
     assert len(set(f.index) & set(snap)) == 2629  # 旧口径仅 2458
-    assert int(f["微盘"].reindex(snap).isna().sum()) == 171
+    assert (
+        int(f["微盘"].reindex(snap).isna().sum()) == 130
+    )  # 2026-12-18 补数后锚点：月首无行 130 日
 
     # 信息性锚点（随数据日更可能漂移，仅下限校验）
     assert f.shape[0] >= 5332
@@ -534,7 +537,7 @@ def test_u10_real_dropna_and_min_valid():
     pd.testing.assert_frame_equal(fd, old, check_exact=True)
     assert int(fd.shape[0]) >= 2477  # 信息性
     snap = _snapshot_dates()
-    assert len(set(fd.index) & set(snap)) == 2458
+    assert len(set(fd.index) & set(snap)) == 2499  # 2026-12-18 微盘补数后锚点
 
     f12, _ = fl.load_factors(style=True, min_valid=len(old.columns))
     pd.testing.assert_frame_equal(fd, f12, check_exact=True)

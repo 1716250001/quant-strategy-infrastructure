@@ -16,7 +16,7 @@ def cmd_micro_index(args):
         argv += ["--out-dir", args.out_dir]
     if args.exclude_st:
         argv.append("--exclude-st")
-    micro_main(argv)
+    return micro_main(argv)
 
 
 def cmd_factor_lib(args):

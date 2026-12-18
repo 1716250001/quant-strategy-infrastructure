@@ -58,7 +58,11 @@ def cmd_intraday_update(args):
     _banner("intraday-update 尾盘增量更新")
     target_date = args.date.replace("-", "") if args.date else _today().replace("-", "")
     result = run_daily_update(
-        target_date=target_date, dry_run=args.dry_run, groups=("core",), lookback=1
+        target_date=target_date,
+        dry_run=args.dry_run,
+        groups=("core",),
+        lookback=1,
+        with_micro_index=False,
     )
     failed = _failed_count(result)
     if failed:

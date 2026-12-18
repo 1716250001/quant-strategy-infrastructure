@@ -109,10 +109,9 @@ def load_factors(
     在 outer 面板中表现为「该日该列为 NaN、日期行保留」，仅当整行无缺口径
     （dropna=True）时该行才消失。
 
-    数据侧提示（不修数据，补数另案）
+    数据侧提示（不修数据）
     --------------------------------
-    自建微盘（custom_index/micro_monthly.parquet）缺每月首个交易日且止于
-    20260922，故月首与 2026-09-23 之后该列为 NaN（旧口径会整行丢弃这些日期）。
+    数据侧口径（2026-12-17 起，Q1-A 维持 v1）：自建微盘（custom_index/micro_monthly.parquet）缺每月首个交易日（月首无行，不补零），尾部随日更更新；月首该列为 NaN（旧口径会整行丢弃这些日期）。
     """
     out, meta = {}, {}
     for k, c in SIZE_FULL.items():
@@ -150,7 +149,7 @@ def regress(fund_ret, factors, orth=False):
 
     样本口径（已知保留边界）：对传入因子列 complete-case
     （pd.concat(..., join="inner").dropna()）；传入含「微盘」列的面板会丢弃
-    微盘缺失日（缺月首日、止于 20260922）；需保留月首日请先剔除微盘列再传入。
+    微盘缺失日（缺月首日，月首无行）；需保留月首日请先剔除微盘列再传入。
     """
     if orth:
         x = factors.values
@@ -225,10 +224,7 @@ def main(argv=None):
     miss = " ".join(f"{k}={int(v)}" for k, v in f.isna().sum().items())
     print(f"每列缺失数: {miss}")
     print(f"完整行数: {int(f.dropna().shape[0])} | 总行数: {len(f)}")
-    print(
-        "[提示] 微盘（自建月频）缺每月首个交易日且止于 20260922，月首/尾部为 NaN；"
-        "旧口径（整行无缺）请加 --dropna"
-    )
+    print("[提示] 微盘（自建月频）缺每月首个交易日（月首无行）；旧口径（整行无缺）请加 --dropna")
     if a.matrix:
         print("\n相关矩阵:")
         print(f.corr().round(3).to_string())
