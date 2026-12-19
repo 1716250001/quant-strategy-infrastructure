@@ -33,6 +33,24 @@
   `test_s1_assertions.py` 追加 #19 用例（+48 例，l1）；btf 测试 1936→1984（非 L5 1914→1962；
   l1 1101→1149）。零回归：全正限价 `states()` 逐位不变、锚点 verify digest 不变。
 
+### 修复（Fixed）
+
+- **REQ-20261215-04 `index_weight` 畸形日期行治理 ＋ 读层 `trade_date` fail-loud（2026-12-19）**：
+  数据面（M1/M2 已完成，非代码改动）：`000989.SH / 600006.SH` 畸形日期行
+  `trade_date="2018 131"` 归位 `"20180131"`（源端只读复核 427 行 / 含 600006.SH=0.151 /
+  Σ=100.009；行数 6,362,428 不变、distinct `trade_date` 132→131、sha256
+  `ab14caa7…a561`→`c7a5e355…e2300`、`db_version` `MD-20261219.7`→`MD-20261219.8`；
+  D2-NF6 manifest 旧基线归档 `备份\回执\` 后重建）。读层：`data/index_universe.py::_load`
+  逐行校验 `trade_date`（`str` + 8 位数字 + 合法日历日），非法即 `RuntimeError`（含
+  `index_code`/`con_code`/`trade_date`/原因；拒绝静默跳过/规范化/选错快照），
+  `snapshots`/`codes_before`/`monthly_codes`/`monthly_weights` 共用 `_load` 同受保护；
+  新增离线单测 `TestTradeDateGuard` +4 例（`"2018 131"` / `"20180230"` / 长度或非数字 /
+  合法 8 位日期正常通过）；btf 测试 1984→1988（非 L5 1962→1966；l1 1149→1153）；
+  README §10 纠偏（meta 档 `date_min/date_max` 不受畸形行影响＝`20160129/20261130`；
+  size 变化可能影响 meta `sample_hash` ⇒ `source=index` `content_hash` 可能变化）；
+  插件基线刷新仅 `btf/data/index_universe.py`。版本不 bump（发版另定）。零回归：锚点
+  `bt verify --run 20261216_123300_a4244e` digest 不变。
+
 ## [8.0.0] — 2026-12-19（**REQ-20261218-02 能力补齐：S0 口径 ＋ 执行时点缩量 ＋ 阈值治理 ＋ 独立数据质量门禁 ＋ 执行算法/TCA 首期**；7.0.0 以来累积变更整体定版）
 
 > 定版范围：7.0.0（2026-10-27）之后累积的全部未发布变更（REQ-20261121-01/03/04/06、REQ-20261122-03、REQ-20261123-01、REQ-20261211-01、REQ-20261212-01/02、REQ-20261213-02、REQ-20261216-01/02、REQ-20261217-01/02/03、REQ-20261218-02）随本版整体定版为 **8.0.0**；主工程版本独立不动。

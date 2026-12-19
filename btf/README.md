@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 32 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
-├─ tests/            1984 项（l1–l5 + smoke 五层）
+├─ tests/            1988 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -227,9 +227,15 @@ class ReplicateWeighted(StrategyBase):
   （REQ-20261213-02，OBS-20261212-18 闭合）——权重快照不同即
   `data_version.content_hash` 不同；`anchor_date` 水位仍只取行情表
   （`index_weight` 是成分快照，**永不入水位**）。
-- **已知数据瑕疵**：`index_weight` 有 1 条畸形日期行（`trade_date="2018 131"`，
-  OBS-20261213-09）；纳入指纹后 `tables_detail.index_weight.date_min` 可能显示
-  怪值——仅影响披露展示、不影响 digest，append-only 不清洗。
+- **畸形日期行已修正 + 读层 fail-loud（REQ-20261215-04，2026-12-19）**：
+  `index_weight` 唯一畸形日期行（`000989.SH / 600006.SH / trade_date="2018 131"`，
+  OBS-20261213-09）已修正为 `"20180131"`（源端只读复核 427 行 / Σ=100.009）。
+  `_load` 逐行校验 `trade_date` 须为 8 位数字且合法日历日期（YYYYMMDD），非法即
+  `RuntimeError`（含 `index_code`/`con_code`/`trade_date`/原因；拒绝静默跳过/
+  规范化/选错快照）——`snapshots`/`codes_before`/`monthly_codes`/`monthly_weights`
+  同受保护。纠偏：meta 档 `date_min/date_max` 取 footer 统计（实测
+  `20160129/20261130`），「畸形行使 date_min 显示怪值」不成立；但 size 变化可能
+  影响 meta `sample_hash` ⇒ `source=index` 的 `data_version.content_hash` 可能变化。
 
 ---
 

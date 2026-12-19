@@ -20,11 +20,18 @@ index_code；未登记别名**显式报错**，不做模糊匹配）。
     ≤0 后 wᵢ/Σw」归一——归一化对单位不敏感；原始和只作披露（`raw_sum`），
     **不**与 100 硬比。键语义：某月存在权重键 ⇔ 该月 chosen 快照存在且有效
     权重 ≥1 条；首月早于首份快照 ⇒ 无键（PIT 正确行为，不填 `{}`、不前向填充）。
+
+日期合法性 fail-loud（REQ-20261215-04）：
+    `_load` 逐行校验 `trade_date` 须为 8 位数字且合法日历日期（YYYYMMDD）；非法即
+    抛 `RuntimeError`（含 `index_code`/`con_code`/`trade_date`/原因），拒绝静默跳过/
+    规范化/选错快照——`snapshots`/`codes_before`/`monthly_codes`/`monthly_weights`
+    共用 `_load`，同受保护。
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 
 import pyarrow.compute as pc
@@ -46,6 +53,17 @@ INDEX_ALIASES: dict[str, str] = {
 def resolve_index(name: str) -> str:
     """指数名 → index_code（别名优先；原样返回已是 index_code 者）。"""
     return INDEX_ALIASES.get(name, name)
+
+
+def _is_valid_ymd(value: object) -> bool:
+    """`trade_date` 合法性：8 位数字且为合法日历日期（YYYYMMDD）。"""
+    if not isinstance(value, str) or len(value) != 8 or not value.isdigit():
+        return False
+    try:
+        datetime.strptime(value, "%Y%m%d")
+    except ValueError:
+        return False
+    return True
 
 
 class IndexUniverseProvider:
@@ -91,6 +109,14 @@ class IndexUniverseProvider:
             table.column("weight").to_pylist(),
             strict=True,
         ):
+            # REQ-20261215-04：日期合法性 fail-loud（畸形/非法日历日拒绝入表；
+            # 不静默跳过/规范化/前向填充——否则会选错快照、污染整月宇宙与权重）
+            if not _is_valid_ymd(ymd):
+                raise RuntimeError(
+                    f"index_weight trade_date 非法：index_code={index_code} "
+                    f"con_code={con} trade_date={ymd!r}"
+                    f"（须为 YYYYMMDD 合法日历日期；拒绝静默跳过/规范化/选错快照）"
+                )
             # A6：同 (index_code, con_code, trade_date) 多行 ⇒ fail-loud
             # （静默累加会放大权重、静默 last-wins 会掩盖数据缺陷）
             if (con, ymd) in seen:

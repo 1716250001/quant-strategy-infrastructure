@@ -35,7 +35,7 @@
   "btf/data/fundamentals_pit.py": "91f603de151879d28a7bfcd8cde83ce5f73ee1d56944a1683b1d99d9b7eb015e",
   "btf/data/index_prices.py": "4c820f672e1f26eb5961f1ed89f154154b41edbdf66d3f4de25846076337b1ff",
   "btf/data/index_series.py": "657b585c2df7549f7f3e3cee1c1ee26dae7277d962d9d4a4b9429105ccbf7cde",
-  "btf/data/index_universe.py": "4b49a7b2d1919758b4cca9a9c4a7533b94722fce839e603c895ce81e639e0100",
+  "btf/data/index_universe.py": "8d8ab1f59ac3a0cc1c7da2d59fc0f2f97f717724659f0cd80b6f96d9051ba837",
   "btf/data/industry.py": "590d686b6b6faa7822ee840578247281e5eda75bd85253cc928b1d916b5f8cf5",
   "btf/data/liq.py": "dd15bcc0581a477f47813f15547603999de6e412be3b66bee3719b28e7a4284b",
   "btf/data/memory.py": "f108cf3474f5e380e41cd24f9068b144621588377524085d32af0b2acae38b4d",
