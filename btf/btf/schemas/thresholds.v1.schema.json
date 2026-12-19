@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "btf/btf/schemas/thresholds.v1.schema.json",
+  "title": "btf 监控阈值配置（thresholds.v1）",
+  "description": "REQ-20261218-02 D2 / B6-1：监控阈值治理契约（版本化、可校验、审批字段齐全）。顶层与每条规则均 additionalProperties:false（未知字段 fail-loud）。独立硬上限条 L5_single_weight_p1 以 independent_hard_limit=true 标识（不读策略 risk.rules.max_weight 作为阈值定义）。",
+  "type": "object",
+  "required": ["schema_version", "file_version", "effective_from", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "thresholds.v1" },
+    "file_version": { "type": "integer", "minimum": 1 },
+    "effective_from": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "文件级生效起始日（YYYY-MM-DD）；晚于 as_of ⇒ ConfigError（allow_future=True 放行）"
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "nullable_date": {
+      "oneOf": [{ "$ref": "#/$defs/date" }, { "type": "null" }]
+    },
+    "change_log_entry": {
+      "type": "object",
+      "required": ["at", "by", "approver", "from", "to", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "at": { "type": "string", "minLength": 1, "description": "变更日期（YYYY-MM-DD 或 ISO 时间戳；须严格升序）" },
+        "by": { "type": "string", "minLength": 1 },
+        "approver": { "type": "string", "minLength": 1 },
+        "from": { "type": ["number", "null"] },
+        "to": { "type": "number" },
+        "why": { "type": "string", "minLength": 1 }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "layer",
+        "metric",
+        "comparator",
+        "threshold",
+        "severity",
+        "action",
+        "enabled",
+        "owner",
+        "who",
+        "why",
+        "approver",
+        "effective_from",
+        "expiry",
+        "version",
+        "change_log",
+        "data_gaps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "layer": { "enum": ["L1", "L2", "L3", "L4", "L5", "L6"] },
+        "metric": { "type": "string", "minLength": 1 },
+        "comparator": { "enum": ["gt", "ge", "lt", "le", "eq", "abs_gt"] },
+        "threshold": { "type": "number" },
+        "severity": { "enum": ["P0", "P1", "P2", "P3"] },
+        "action": {
+          "enum": ["ALERT_ONLY", "THROTTLE", "SOFT_HALT", "HARD_HALT", "BLOCK_OPEN"]
+        },
+        "enabled": { "type": "boolean" },
+        "owner": { "type": "string", "minLength": 1 },
+        "who": { "type": "string", "minLength": 1 },
+        "why": { "type": "string", "minLength": 1 },
+        "approver": { "type": "string", "minLength": 1 },
+        "effective_from": { "$ref": "#/$defs/date" },
+        "expiry": { "$ref": "#/$defs/nullable_date" },
+        "version": { "type": "integer", "minimum": 1 },
+        "change_log": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/change_log_entry" }
+        },
+        "data_gaps": { "type": ["string", "null"] },
+        "independent_hard_limit": { "type": "boolean", "default": false }
+      }
+    }
+  }
+}

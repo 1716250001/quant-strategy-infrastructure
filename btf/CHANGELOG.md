@@ -5,8 +5,123 @@
 
 ## [未发布]
 
+### 修复（Fixed）
+
+- **REQ-20261218-02 结项前收尾微修正批（N-1 + N-6）**：`config/loader.py::_PATH_ENV`
+  增 `BTF_THRESHOLDS_PATH`（阈值路径环境变量属路径层专用，不再被 `from_env` 合并为
+  顶层 `thresholds_path` 配置项）；`tests/unit/test_thresholds_v1.py` +1 例回归
+  （`TestPathWhitelist::test_env_path_is_exempt_from_config_layers`）；btf 测试
+  1935→1936（非 L5 1913→1914；l1 1100→1101）；`04-编码记录.md` §九回退范围补全（N-1）。
+
 ### 新增（Added）
 
+- **REQ-20261218-02 D4（批 4）B5 执行算法与 TCA 首期**：
+  B5-1：新增 `execution/algos.py`（纯 stdlib；`SESSION_BUCKETS` 连续竞价 4 片
+  `09:30-10:30/10:30-11:30/13:00-14:00/14:00-15:00`，跳过午休 11:30–13:00 与集合竞价
+  09:15–09:25 / 14:57–15:00；`session_slices(1..8)` 上午 `ceil`/下午 `floor` 各自等时
+  切分、N=4 与常量逐项一致）；TWAP（默认 N=4、可配 1–8；每片整手向下、余量归最后一片、
+  末片不足一手并入前片并披露 `twap_stats.tail_merged`；日 bar 级近似：各片价=`bar.open`
+  经既有滑点模型）；POV（`rate` 缺省 0.10、硬上限 0.30，`>0.30` → 装配期
+  `ConfigError`；单日 cap=`floor_lot(bar.volume×rate)`、cap 不足一手 → 拒
+  `VOLUME_CAP`；与 `handler_params.volume_participation` 取更严 `min` 并披露；触发记录
+  `pov_stats={pov_cap_triggered,pov_capped_qty}`）。`NextOpenHandler` 增 `algo/algo_params`
+  （构造缺省 `next_open` → 既有单笔路径逐位零回归；切片前逐单 `_check` 单一真源；切片
+  费用参与现金检查/缩量：`_fees_for_qty` 按片求和）。schema `backtest.v1.json` 增
+  `execution.algo`（enum）/`algo_params`；runtime 装配期校验并把生效 `execution.algo`
+  写回 `config_effective`（新 run config_hash 变化、默认成交路径不变）。
+  B5-2：`domain/orders.py` Fill 增可选 `algo/venue/time_bucket/active_passive`、Order 增
+  可选 `algo`（缺省 None，旧产物缺键兼容）；`experiment/store.py::_enc_fill`/`_enc_order`
+  恒写键（旧产物读取兼容；不新增 run 产物文件，保 8 产物 doc guard）。新增
+  `analytics/tca.py`（stdlib/numpy；`tca_summary(fills, rejections, forward)` 显性费用/
+  执行/延迟/合计 bps + 分层（方向/年度/标的/算法/时间片）+ 尾部 p50/p90/p95/p99/max +
+  负成本占比（缺项 None + 披露，不臆造）；`opportunity_cost(rejections, forward_prices)`
+  h=1/5/20：entry=T+1 开市日 `bar.open`、exit=入场后第 h 交易日 `bar.close`、
+  buy=+1/sell=−1，距 run 末不足 h 日 → `null` + `truncated=true`；`capacity_stats` POV
+  分布/30% 红线利用/可承受名义额倍数/VPP 压力）。报告 TCA 章节
+  （`app.services.assemble_tca` + `ReportBuilder(tca=...)`）：仅 `execution.algo` 非默认
+  （twap/pov）的新 run 注入（旧 run/默认 next_open HTML 零回归），不可得维度统一披露
+  N/A（无 L2 → venue/active_passive N/A；无日内价格路径；延迟需昨收 forward；机会成本
+  见证据）。新增测试 `tests/unit/test_exec_algos.py`、`tests/unit/test_tca.py`（+88 例，
+  l1）；btf 测试 1847→1935（非 L5 1825→1913；l1 1012→1100）。证据 JSON
+  `回测产物/derived/req20261218_02/{tca_v1.json,capacity_evidence.v1.json}`
+  （run_a 旧产物只读 + 主库只读日线；schema `reality.tca.v1` / `reality.capacity.v1`，
+  `completed=false` 只出结构/登记、不做真实标定；同参重跑 sha256 一致）。
+- **REQ-20261218-02 D3（批 3）B2 独立数据质量门禁**：新增独立工具
+  `tools/check_data_assertions.py`（不改 `bt selfcheck` 30 条 / 不进 `bt check` 10 项 /
+  `COMMANDS` 15 不变；仅 stdlib+numpy+pyarrow+btf，只读 `全量数据`/`known_gaps.json`）+
+  `tools/data_assertions_whitelist.json`（四元组白名单 `{file,rule,reason,review_by}`；
+  缺项 rc=2；`review_by < as_of` → 过期 FAIL 不豁免）。CLI
+  `--data-root/--as-of/--run/--out/--json/--only/--self-test`；退出码 0 无 FAIL /
+  1 有 FAIL / 2 用法/配置/IO 错；`--out`/`--json` 同构 `data_assertions.v1`（键排序、无墙钟；
+  同数据同参数逐字节一致）。断言 9 项：#13 未来视图变质（tmp 合成 PIT fixture 注入未来行
+  → 四 PIT 访问器 as_of 前逐位不变）、#14 as_of=d−1 行集 ⊆ d（按主键计数）、#15 财务表
+  `ann_date >= end_date`（`config.tables.NEGATIVE_LAG_EXCEPTIONS` 四元匹配放行且校验
+  exception_id/reason/status）、#16 `fina_indicator` 单版本/latest-only 声明一致、
+  #18 `known_gaps.json` 结构断言（重复键/非法桶/缺必填结构 FAIL；注释键/`market_e_count`/
+  `fund_basic_status_nan` 豁免；sha256 前后一致）、#2 退市/并购/借壳计数（namechange
+  关键词清单写死披露；run/market 作用域）、#10 daily/daily_basic 日期 ⊆ trade_cal 开市日
+  + 时区感知 timestamp FAIL、#5 策略源 AST 扫 `rolling(..., center=True)`/`center = True`、
+  #9 VPP 有效值 ∈ (0,0.30] 且披露。3 类 15m 告警流式只读（413 分区/29,321,157 行）：
+  `alert_dup`（重复主键占比 >1‰，恰 =1‰ 不触发）、`alert_quiet`（**15m 等价语义**：
+  ≥1 根零量 15m K 线 ≈>5 分钟，不能检测 <15 分钟静默）、`alert_monotonic`（同 code 时间戳
+  非严格递增，保持文件原序含跨分区回退）；`--self-test` 合成注入 5/5 通过。新增测试
+  `tests/unit/test_s1_assertions.py`、`tests/unit/test_s1_alert_injection.py`（+64 例）；
+  btf 测试 1783→1847（非 L5 1761→1825；l1 948→1012）。真实干跑：全量门禁旧 run
+  `20261215_193520_9c9253` 12/12 PASS（rc=0，29.4s，as_of=20261218）；15m
+  `--only alert_dup,alert_quiet,alert_monotonic --as-of 20261218` 3/3 PASS（0 命中，
+  25.2s）；两次同参重跑 sha256 一致（`回测产物/derived/req20261218_02/data_assertions_*.json`）。
+- **REQ-20261218-02 D2（批 2）B6 阈值治理**：新增包内阈值配置
+  `config/thresholds.v1.json`（14 规则；治理字段 owner/who/why/approver/expiry/version/
+  change_log/data_gaps）+ schema `schemas/thresholds.v1.schema.json` + 加载器
+  `config/thresholds.py::load_thresholds(path=None, *, as_of=None, allow_future=False)`
+  （fail-loud：坏 JSON/schema 不符/未知字段/schema_version 错/id 重复/
+  `version != len(change_log)`/`change_log.at` 非严格升序/`expiry<=effective_from`/
+  `effective_from` 晚于 as_of（`allow_future=True` 放行）/路径白名单（显式 path 或
+  `BTF_THRESHOLDS_PATH` 须位于 `btf/btf/config/` 下 `thresholds*.json`）；过期 ⇒
+  `expired=true`/`effective=false` + `WARN_EXPIRED` 不参与告警；输出 `source` 与
+  `file_sha256`（`sha256:<hex>`）；`meta()` 输出 `thresholds_meta`）。独立硬上限
+  `L5_single_weight_p1`（`independent_hard_limit=true`，threshold 0.20，区间 10%–25%，
+  `source="hard_limit"`）；新增工具 `tools/s6_monitor.py`（由
+  `数据/研究缓存/_build/s6_phase1_monitor.py` 只读迁移，原脚本不改；仅 stdlib+numpy+btf；
+  CLI `--run/--out/--thresholds/--as-of/--json`；阈值全部来自 thresholds.v1（无阈值魔数）；
+  `thresholds_meta` 输出来源/版本/哈希/审批/到期；`L5_single_weight_p1` 取
+  `min(硬上限, 策略 max_weight)` 双显示 + `wide_policy_warning`；确定性无墙钟（`as_of`
+  替代 `generated_at`，同输入同参数输出逐字节一致）；退出码 0/1/2）。`pyproject.toml`
+  package-data 增 `config/*.json`。新增测试 `tests/unit/test_thresholds_v1.py`、
+  `tests/unit/test_s6_monitor.py`（+56 例）；btf 测试 1727→1783（非 L5 1705→1761；
+  l1 892→948）。回放差异（`回测产物/derived/req20261218_02/`）：两旧 run 由
+  `L5_single_weight_p1` 旧策略值（0.55 / 1.0）→ 新 effective=0.20 且
+  `wide_policy_warning=true`、新增 `SINGLE_WEIGHT` P1（0.5329 / 0.9961）；
+  `L6_total_cost_high`/`L6_psr_low`/`L6_dsr_low` 新入 `thresholds` 表（11→14 键，
+  告警触发状态不变）；layers 与旧脚本等价（≤1e-9）、breaker 相同。
+- **REQ-20261218-02 D1（批 1）B1 S0 口径收口 + B4 执行时点现金缩量**：
+  B1：新增 `config/defaults.py` 默认值单源（`DEFAULT_ANNUALIZATION=252`/
+  `DEFAULT_RISK_FREE_RATE=0.0`/`DEFAULT_DELISTED_SETTLEMENT="carry"`；
+  `analytics.metrics` 与 `experiment.manifest` 均引用之，metrics 再导出名不变）；
+  `RunManifest` 新增 `analysis`/`delisted_settlement` 生效字段（`skeleton` 回填默认值
+  并纳入 `config_hash`/`config_effective`；`to_dict` 恒写两键；旧产物缺键 ⇒ `None`，
+  读取语义按默认 252/0.0/`carry`）；报告「假设与披露」新增 S0 披露行（年化基数/Rf
+  几何日化/Sharpe 样本口径 `all_effective_days`/退市残值口径/订单类型/成本三项：
+  `fee_ratio_explicit`、`slippage_ratio`、`total_cost_ratio` 占平均 NAV 与成交额+金额，
+  `app.compute_cost_split` 确定性纯函数、`app.s0_disclosure_rows` 仅新 run 渲染，旧 run
+  HTML 逐字节不变）；`RejectCode.LIMIT_UNSUPPORTED` + `NextOpenHandler._check` 首查
+  限价单 fail-closed（`order_type is LIMIT` 或 `limit_price is not None` → 拒单不撮合；
+  事件日志/`rejections.jsonl`/报告拒单分布与披露行可见；rebalancer 恒 MARKET 零变化）。
+  B4：`execution.cash_shrink`（schema bool 缺省 true；runtime 写生效值进
+  `config_effective`/`config_hash`；`false` 回退旧整单拒）；执行时点缩量（
+  `_affordable_lot_qty` 二分求「滑点后成交价+费用模型（含最低佣金）后 cash≥0」的
+  最大整手；≥1 手缩量成交、<1 手拒 `insufficient_cash` +
+  `reason=below_lot_after_cash_shrink`；`Fill` 审计字段 `requested_qty/shrink_applied/
+  shrink_reason/cash_before/cash_after`、`Rejection` 审计字段 `reason/requested_qty/
+  affordable_qty/cash_before` 落 `fills.jsonl`/`rejections.jsonl`；报告「现金缩量」统计行
+  仅新 run）；`metrics.json` 15 项与 `metrics_digest` 口径不变。新增测试
+  `tests/unit/test_s0_disclosure.py`、`tests/unit/test_cash_shrink.py`、
+  `tests/integration/test_limit_order_reject.py`，并更新 execution_handler/
+  experiment_store/viz_report/report_assumptions_rc03/disclosure_wiring/domain_events；
+  btf 测试 1681→1727（非 L5 1659→1705）。run_a 同配置对照
+  （`回测产物/derived/req20261218_02/`）：`cash_shrink=false` 与 run_a 逐位一致
+  （503 成交/5 拒单/`metrics_digest` 相同）；`cash_shrink=true` 拒单 0、6 笔缩量成交
+  （含 1 笔下游联动）、`final_nav` 1,679,750.34→1,760,242.84。
 - **REQ-20261217-01 回测 30 条上线自检 CI 化**：新增 `bt selfcheck`（`COMMANDS` 14→15，
   不改 `bt check` 10 项）与独立工具 `tools/selfcheck_backtest.py`（同一实现
   `btf.app.run_selfcheck`，双入口同参数输出逐字节一致）。纯计算模块

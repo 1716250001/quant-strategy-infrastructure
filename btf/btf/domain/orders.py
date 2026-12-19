@@ -30,6 +30,7 @@ class RejectCode(Enum):
     """拒单机器可读 code（04 §8.3.3 拒单规则 + 18 号计划 2.4 六 code 全集）。
 
     顺序即检查顺序（撮合时点逐单判定）：
+    LIMIT_UNSUPPORTED（限价单 fail-closed，B1-4，先于 ①）→
     SUSPENDED → LIMIT_UP / LIMIT_DOWN → LOT_SIZE → VOLUME_CAP →
     T_PLUS_1 → INSUFFICIENT_CASH
     """
@@ -42,6 +43,7 @@ class RejectCode(Enum):
     T_PLUS_1 = "t_plus_1"  # T+N 可卖数量不足（当日买入部分不可卖）
     INSUFFICIENT_CASH = "insufficient_cash"  # 现金不足（含费用预估）
     RISK_REJECTED = "risk_rejected"  # 预交易风控否决（06 §10.6；message 含规则名）
+    LIMIT_UNSUPPORTED = "limit_unsupported"  # 限价单未实现：fail-closed 拒单（B1-4）
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,8 @@ class Order:
     created_at: TradingDate  # 策略下单日（T 日收盘决策 → T+1 执行为默认时序）
     tif: str = "day"  # Time-In-Force：MVP 仅当日有效
     tag: str | None = None  # 策略标签（归因分析用）
+    #: 下单所用执行算法（REQ-20261218-02 B5-2；可选，旧产物/旧调用缺省 None）
+    algo: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,26 @@ class Fill:
     #: `fee_ratio` 系统性低估真实交易成本，19 号 §65.5 / §67.3 N4-adjacent）。
     #: **可空**：`None` = 旧产物/旧事件日志（未记录），此时价内成本不可得。
     ref_price: float | None = None
+    # ── 执行时点缩量审计字段（REQ-20261218-02 B4-3；可选，旧产物无键）──
+    #: 成交前请求数量（VPP 受限后口径 `qty_eff`；缩量前）
+    requested_qty: int | None = None
+    #: 是否因执行时点现金不足而缩量成交（`execution.cash_shrink`）
+    shrink_applied: bool = False
+    #: 缩量原因（机器可读；`"insufficient_cash"`；未缩量 ⇒ None）
+    shrink_reason: str | None = None
+    #: 成交前组合现金（handler 在 apply_fill 前读取；元）
+    cash_before: float | None = None
+    #: 成交后组合现金（handler 在 apply_fill 后读取；元）
+    cash_after: float | None = None
+    # ── TCA 成交维度字段（REQ-20261218-02 B5-2；可选，旧产物缺键按 None 兼容）──
+    #: 执行算法（`next_open|twap|pov`）
+    algo: str | None = None
+    #: 交易场所（无 L2 数据 → `"N/A"`；报告 TCA 披露为不可得）
+    venue: str | None = None
+    #: 时间片标签（如 `"09:30-10:30"`；`next_open` → `"open"`）
+    time_bucket: str | None = None
+    #: 主动/被动方向（无 L2 → `"N/A"`）
+    active_passive: str | None = None
 
     @property
     def impact_cost(self) -> float | None:
@@ -138,10 +162,21 @@ class Trade:
 
 @dataclass(frozen=True)
 class Rejection:
-    """拒单（机器可读 code + 人类可读说明；09 §14.2 拒单统计的数据源）。"""
+    """拒单（机器可读 code + 人类可读说明；09 §14.2 拒单统计的数据源）。
+
+    审计字段（REQ-20261218-02 B4-3，可选；旧调用/旧产物无键按 None 兼容）：
+        reason          机器可读细分原因（如 `below_lot_after_cash_shrink`）；
+        requested_qty   请求数量（VPP 受限后、缩量前）；
+        affordable_qty  按执行时点现金+费用模型可买的最大整手数量（不足一手 ⇒ 0）；
+        cash_before     判单时组合现金（元）。
+    """
 
     code: RejectCode
     message: str = ""
+    reason: str | None = None
+    requested_qty: int | None = None
+    affordable_qty: int | None = None
+    cash_before: float | None = None
 
 
 __all__ = [

@@ -50,8 +50,8 @@ btf/
 │  └─ btf_datasets/  数据集目录（无 __init__.py、不是常规包，仅命名空间包；golden_v1 / corp_actions）
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
-├─ tools/            常驻工具 30 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
-├─ tests/            1681 项（l1–l5 + smoke 五层）
+├─ tools/            常驻工具 32 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
+├─ tests/            1936 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -128,7 +128,7 @@ run:
 | `bt cold-backup` | 跨版本源码冷备（`--verify DIR` 校验既有冷备） |
 | `bt config-check <yaml>` | 仅校验配置（不跑） |
 
-工具类（`tools/`）：`schema_guard.py` 配置键一致性 · `feed_universe_check.py` feed↔标的路由预检 · `zero_fill_check.py` 零成交普查 · `stkdiv_audit.py` 送转审计 · `delist_audit.py` 退市残仓审计 · `cold_backup.py` 冷备。
+工具类（`tools/`）：`schema_guard.py` 配置键一致性 · `feed_universe_check.py` feed↔标的路由预检 · `zero_fill_check.py` 零成交普查 · `stkdiv_audit.py` 送转审计 · `delist_audit.py` 退市残仓审计 · `cold_backup.py` 冷备 · `s6_monitor.py` S6 阈值监控重放（见 §14） · `check_data_assertions.py` 独立数据质量门禁（见 §15）。
 
 ---
 
@@ -489,3 +489,68 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
 - **依赖边界**：自检仅标准库 + `btf.analytics.inference`（无 pandas/sklearn/scipy；依赖
   预算 8/8 不变）；`viz` 不 import `analytics`/`experiment`，`analytics` 不 import
   `experiment`；`metrics.json` 15 项与 `metrics_digest` 语义不变。
+
+---
+
+## 14. S6 阈值治理与监控重放（REQ-20261218-02 D2 / B6）
+
+- **阈值配置单一真源**：`btf/config/thresholds.v1.json`（包内资源，git 版本化；14 条规则，
+  schema 见 `btf/schemas/thresholds.v1.schema.json`）。每条含治理字段
+  `owner/who/why/approver/effective_from/expiry/version/change_log/data_gaps`。
+  - 加载器 `btf.config.thresholds.load_thresholds(path=None, *, as_of=None, allow_future=False)`：
+    fail-loud（`ConfigError`）覆盖坏 JSON/schema 不符/未知字段/`schema_version` 错/id 重复/
+    `version != len(change_log)`/`change_log.at` 非严格升序/`effective_from` 晚于 `as_of`
+    （`allow_future=True` 放行）/`expiry <= effective_from`；
+  - 过期（`expiry < as_of`）⇒ 规则 `expired=true`/`effective=false` + `WARN_EXPIRED`
+    （logger.warning + `warnings`），**不参与告警评估**；
+  - 路径覆盖白名单：显式 `path` 或环境变量 `BTF_THRESHOLDS_PATH` 解析后须位于
+    `btf/btf/config/` 下且文件名匹配 `thresholds*.json`（否则 `ConfigError`）；
+  - 输出 `source`（`"default"` 或路径）与 `file_sha256`（`sha256:<hex>`）；`meta()`
+    序列化为 `thresholds_meta`。
+- **独立硬上限**：`L5_single_weight_p1`（`independent_hard_limit=true`，`threshold=0.20`，
+    允许区间 10%–25%）`source="hard_limit"`，**不读策略 `risk.rules.max_weight`**；
+    监控工具取更严 `effective = min(硬上限, 策略 max_weight)`（策略缺省/≤0 ⇒ 硬上限），
+    `strategy_value` 原值双显示，策略宽于硬上限 ⇒ `wide_policy_warning=true` 并以生效值告警。
+- **监控重放工具** `python tools/s6_monitor.py --run <run_dir> [--out <dir>] [--thresholds <path>] [--as-of YYYY-MM-DD] [--json]`：
+  只读 btf run 产物生成 `monitor.v1`（`layers` L1–L6 + `alerts` + `alert_summary` +
+  `circuit_breaker_simulation` + `thresholds`（14 键）+ `thresholds_meta`）。
+  仅 stdlib + numpy + btf（无 pandas/scipy/pyarrow）；**所有比较阈值只来自 thresholds.v1**
+  （`TOTAL_COST_HIGH`/`PSR_LOW`/`DSR_LOW` 等无硬编码）；确定性不写墙钟——`as_of`
+  替代 `generated_at`（`--as-of` 缺省取 run 末快照 date），同输入同参数逐字节一致；
+  默认输出目录 `回测产物/derived/s6_monitor/`；退出码 0 成功 / 1 run 数据错 / 2 用法或阈值配置错。
+  熔断仅为**跑后重放模拟**（不执行动作；实时熔断/接口属 B7 另立需求）。
+
+---
+
+## 15. 独立数据质量门禁（REQ-20261218-02 D3 / B2）
+
+- **定位**：`tools/check_data_assertions.py` —— 独立门禁（**不改 `bt selfcheck` 30 条、不进
+  `bt check` 10 项、不新增 CLI 命令族/子命令**）；只读 `D:\全量数据` / 研究缓存 /
+  `代码/tools/db/data/known_gaps.json`；依赖仅 stdlib + numpy + pyarrow + btf（+ 只读
+  加载 `代码/config/tables.py` 常量）。
+- **CLI**：`python tools/check_data_assertions.py [--data-root <dir>] [--as-of YYYYMMDD]
+  [--run <run_dir>] [--out <json>] [--json] [--only <ids>] [--self-test]`；退出码
+  **0 无 FAIL（可含 PASS/UNKNOWN/SKIP）/ 1 有 FAIL / 2 用法/配置/IO 错**。
+  `--data-root` 缺省取 `<工作区根>/全量数据`（若存在）否则 `MARKET_DATA_DIR.parent`；
+  `--as-of` 缺省取只读 trade_cal 最新开市日（≤ daily 最新交易日；缺则 daily 最新；仍缺 rc=2）；
+  `--run` 未提供时 #5/#9 记 `UNKNOWN`（reason="no --run"）；`--out`/`--json` 同构
+  `data_assertions.v1`（键排序、无墙钟，同数据同参数逐字节一致）。
+- **9 项断言**：#13 未来视图变质（tmp PIT fixture + 四 PIT 访问器注入未来行 as_of 前
+  逐位不变）；#14 decision_date 前挪一天子集（as_of=d−1 ⊆ as_of=d 按主键计数）；
+  #15 财务表 `ann_date >= end_date`（`config.tables.NEGATIVE_LAG_EXCEPTIONS` 四元匹配
+  放行且例外须含 exception_id/reason/status=="known_exception"；缺表/缺列 UNKNOWN）；
+  #16 `fina_indicator` 单版本/latest-only 声明（REVISION_POLICY 非空 +
+  `PIT_DEDUPE['fina_indicator']['latest_by']==[]`）；#18 `known_gaps.json` 结构断言
+  （重复键/非法桶/缺必填结构 FAIL；`_comment*`/`_audit`/`market_e_count`/
+  `fund_basic_status_nan` 豁免；前后 sha256 一致）；#2 退市/并购/借壳计数
+  （namechange 关键词清单：退市=退市/终止上市、并购=并购/重大资产重组、借壳=借壳/重组上市；
+  run 快照并集或 market 作用域；缺源表 UNKNOWN）；#10 daily/daily_basic 日期 ⊆
+  trade_cal 开市日 + 时区感知 timestamp 列 FAIL；#5 AST 扫描 strategy_paths + 仓内模板
+  的 `rolling(..., center=True)`/`center = True` FAIL；#9 VPP 有效值 ∈ (0, 0.30] 且披露。
+- **3 类分钟级告警（15m 流式只读）**：`alert_dup`（重复主键占比 **>1‰** 触发，恰 =1‰
+  不触发）；`alert_quiet`（**15m 等价语义**：≥1 根零量 15m K 线 ≈>5 分钟，**不能检测
+  <15 分钟静默**——docstring/evidence/notes 三处披露）；`alert_monotonic`（同 code 时间戳
+  非严格递增，保持文件原序并含跨分区回退）。白名单
+  `tools/data_assertions_whitelist.json`（四元组 `{file,rule,reason,review_by}`；缺项/
+  非法 → rc=2；`review_by < as_of` → 过期 FAIL 且不豁免）。
+- `--self-test`：仅合成注入（干净样本 + 3 类告警正例 + 白名单过期），只写系统临时目录，rc=0/1。

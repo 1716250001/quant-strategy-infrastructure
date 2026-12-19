@@ -361,3 +361,61 @@ class TestSelfcheckSectionOptIn:
         # reason 中的 HTML 字符被转义
         assert "<probe>" not in html1
         assert "&lt;probe&gt;" in html1
+
+
+class TestS0DisclosureAndCashShrinkRender:
+    """REQ-20261218-02 D1：B1-2/B1-3 披露行 + B4-3 现金缩量统计（渲染级）。"""
+
+    def test_s0_disclosure_rows_rendered(self):
+        rows = (
+            ("年化基数（annualization_factor）", "252"),
+            ("订单类型", "LIMIT 一律拒单（limit_unsupported）"),
+        )
+        html = ReportBuilder(_bundle(), Assumptions(disclosure=rows)).build()
+        assert "S0 口径与成本披露" in html
+        assert "年化基数（annualization_factor）" in html
+        assert "LIMIT 一律拒单（limit_unsupported）" in html
+
+    def test_default_assumptions_have_no_s0_block(self):
+        """未注入披露行（旧 run / 默认 Assumptions）⇒ 无 S0 区块（旧 HTML 不变）。"""
+        html = ReportBuilder(_bundle(), _assumptions()).build()
+        assert "S0 口径与成本披露" not in html
+
+    def test_cash_shrink_stats_only_when_config_key_present(self):
+        from dataclasses import replace
+
+        b = _bundle()
+        # 旧 run：config_effective 无 execution.cash_shrink 键 → 不渲染
+        assert "现金缩量" not in ReportBuilder(b, _assumptions()).build()
+        m = replace(
+            b.manifest,
+            config_effective={
+                **b.manifest.config_effective,
+                "execution": {"handler": "next_open", "cash_shrink": True},
+            },
+        )
+        fills = [
+            dict(
+                b.fills[0],
+                qty=100,
+                price=10.0,
+                requested_qty=300,
+                shrink_applied=True,
+                shrink_reason="insufficient_cash",
+            )
+        ]
+        rejections = [
+            {
+                "code": "insufficient_cash",
+                "message": "缩量后不足一手",
+                "reason": "below_lot_after_cash_shrink",
+            }
+        ]
+        b2 = replace(b, manifest=m, fills=fills, rejections=rejections)
+        html = ReportBuilder(b2, _assumptions()).build()
+        assert "现金缩量（execution.cash_shrink=True）" in html
+        assert "缩量笔数" in html and "缩量股数" in html
+        assert "缩量金额（元）" in html and "因缩量不足一手拒单数" in html
+        assert "2,000.00" in html  # 缩量 200 股 × 10.0 元
+        # 幂等
+        assert ReportBuilder(b2, _assumptions()).build() == html

@@ -172,6 +172,9 @@ class BTFRuntime:
 
     def __init__(self) -> None:
         self.config: dict[str, Any] | None = None
+        #: **B5-1（REQ-20261218-02 D4）**：执行算法与归一化生效参数（缺省 next_open）
+        self.algo: str = "next_open"
+        self.algo_params: dict[str, Any] = {}
         self.feed: Any = None
         self.strategy: StrategyBase | None = None
         self.cost_model: Any = None
@@ -386,7 +389,10 @@ class BTFRuntime:
 
         self.strategy = self._load_strategy(run_cfg)
 
-        exec_cfg = cfg.get("execution", {})
+        exec_cfg = cfg.get("execution")
+        if not isinstance(exec_cfg, dict):
+            exec_cfg = {}
+            cfg["execution"] = exec_cfg
         # 成本模型显式化（19 号审查 P1-6）：未显式配置 = 系统性零费用回测
         # ——记录名字 + 警告；报告侧由 `_derived_disclosures` 强制披露
         self.cost_model_name = exec_cfg.get("cost_model", "zero")
@@ -430,14 +436,44 @@ class BTFRuntime:
                 "基线**——默认已为 pct 0.001（单边 10bp）；报告将披露该口径"
             )
         self.slippage = registry.create(registry.SLIPPAGE_MODEL, slip_model_name, slip_params)
+        # **B4-1（REQ-20261218-02）**：执行时点现金缩量开关（缺省 True）——
+        # 生效值写回配置（随 manifest `config_effective`/`config_hash` 留痕；
+        # 旧 run 只读、其产物无该键）。
+        self.cash_shrink = bool(exec_cfg.get("cash_shrink", True))
+        exec_cfg["cash_shrink"] = self.cash_shrink
+        # **B5-1（REQ-20261218-02 D4）**：执行算法装配/校验（缺省 next_open；
+        # 非法枚举/未知参数/POV rate > 0.30 → 装配期 ConfigError）。生效值
+        # 写回配置随 manifest `config_effective` 留痕（新 run config_hash 变化；
+        # next_open 成交路径逐位不变）。
+        from btf.execution import algos as _algos
+
+        raw_algo = exec_cfg.get("algo", _algos.DEFAULT_ALGO)
+        if raw_algo is None or raw_algo == "":
+            raw_algo = _algos.DEFAULT_ALGO
+        try:
+            algo_norm = _algos.validate_algo(raw_algo, exec_cfg.get("algo_params"))
+        except _algos.AlgoConfigError as exc:
+            raise ConfigError([f"execution.algo/algo_params 非法：{exc}"]) from exc
+        self.algo = str(raw_algo)
+        self.algo_params = dict(algo_norm)
+        exec_cfg["algo"] = self.algo
+        if algo_norm:
+            exec_cfg["algo_params"] = dict(algo_norm)
         handler_cls = registry.resolve(
             registry.EXECUTION_HANDLER, exec_cfg.get("handler", "next_open")
         )
+        handler_kwargs = dict(exec_cfg.get("handler_params") or {})
+        handler_sig = inspect.signature(handler_cls).parameters
+        if "cash_shrink" in handler_sig:
+            handler_kwargs["cash_shrink"] = self.cash_shrink
+        if "algo" in handler_sig:
+            handler_kwargs["algo"] = self.algo
+            handler_kwargs["algo_params"] = dict(self.algo_params)
         self.handler = handler_cls(
             cost_model=self.cost_model,
             slippage_model=self.slippage,
             instruments=self.instruments,
-            **(exec_cfg.get("handler_params") or {}),
+            **handler_kwargs,
         )
         rebalancer_params = {"instruments": self.instruments}
         rebalancer_params.update(exec_cfg.get("rebalancer_params") or {})

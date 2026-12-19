@@ -33,6 +33,11 @@ from importlib.metadata import version as pkg_version
 from typing import Any
 
 from btf._version import __version__  # 不经包根（import-linter 假链，见 _version.py）
+from btf.config.defaults import (
+    DEFAULT_ANNUALIZATION,
+    DEFAULT_DELISTED_SETTLEMENT,
+    DEFAULT_RISK_FREE_RATE,
+)
 from btf.config.mask import mask_config
 from btf.domain.contracts import CONTRACT_VERSION
 
@@ -191,6 +196,32 @@ def new_run_id(config_hash: str, now: datetime | None = None) -> str:
     return f"{stamp}_{short}"
 
 
+def effective_config(config: Mapping[str, Any]) -> dict[str, Any]:
+    """回填生效口径默认值（**REQ-20261218-02 B1-1**；浅拷贝后补齐，不改调用方入参）：
+
+      - `analysis.annualization_factor`（缺省 252，int）/ `analysis.risk_free_rate`
+        （缺省 0.0，float）——其余 `analysis` 子键（metrics/crisis_windows）原样保留；
+      - `run.delisted_settlement`（缺省 `"carry"`）。
+
+    生效配置是 `config_hash` 与 `config_effective` 的共同输入（04 §8.5 配置
+    冻结语义）——缺省值不再只存在于 metrics 内部的回落分支里，而是随产物留痕。
+    """
+    out: dict[str, Any] = dict(config)
+    run_in = out.get("run")
+    run_cfg: dict[str, Any] = dict(run_in) if isinstance(run_in, Mapping) else {}
+    if not run_cfg.get("delisted_settlement"):
+        run_cfg["delisted_settlement"] = DEFAULT_DELISTED_SETTLEMENT
+    out["run"] = run_cfg
+    analysis_in = out.get("analysis")
+    analysis_cfg: dict[str, Any] = dict(analysis_in) if isinstance(analysis_in, Mapping) else {}
+    ann = analysis_cfg.get("annualization_factor")
+    analysis_cfg["annualization_factor"] = int(DEFAULT_ANNUALIZATION if ann is None else ann)
+    rf = analysis_cfg.get("risk_free_rate")
+    analysis_cfg["risk_free_rate"] = float(DEFAULT_RISK_FREE_RATE if rf is None else rf)
+    out["analysis"] = analysis_cfg
+    return out
+
+
 # ─────────────────────────────────────────────────────────────
 # RunManifest
 # ─────────────────────────────────────────────────────────────
@@ -235,6 +266,15 @@ class RunManifest:
     #: 下游机械识别「空跑」，不必自行从 metrics 推断；旧产物无该键 ⇒ False。
     is_empty: bool = False
 
+    #: 生效指标口径（**REQ-20261218-02 B1-1**）：新 run 恒录（含默认回填
+    #: `annualization_factor=252` / `risk_free_rate=0.0`）；旧产物缺键 ⇒ None
+    #: （读取语义按默认 252/0.0 解释；报告新增披露行仅非 None 时渲染）。
+    analysis: Mapping[str, Any] | None = None
+
+    #: 生效退市残值口径（**B1-1**）：新 run 恒录（含默认 `"carry"`）；旧产物
+    #: 缺键 ⇒ None（读取语义按 `carry` 解释）。
+    delisted_settlement: str | None = None
+
     # ── 生命周期 ──
     @classmethod
     def skeleton(
@@ -250,21 +290,29 @@ class RunManifest:
         version_gate: str | None = None,
         now: datetime | None = None,
     ) -> RunManifest:
-        """启动期骨架（status=RUNNING，metrics_digest=None——崩溃可审计）。"""
-        cfg_hash = config_hash_of(config)
+        """启动期骨架（status=RUNNING，metrics_digest=None——崩溃可审计）。
+
+        **B1-1（REQ-20261218-02）**：先对 `config` 回填生效口径默认值
+        （`effective_config`）——`config_hash` 与 `config_effective` 均取生效
+        配置；manifest 顶层 `analysis` / `delisted_settlement` 写同一生效值。
+        """
+        effective = effective_config(config)
+        cfg_hash = config_hash_of(effective)
         return cls(
             run_id=run_id or new_run_id(cfg_hash, now),
             status=STATUS_RUNNING,
-            data_version=_merge_data_version(config, data_fingerprint, data_version),
+            data_version=_merge_data_version(effective, data_fingerprint, data_version),
             code_version=collect_code_version(),
             config_hash=cfg_hash,
-            config_effective=mask_config(config),
+            config_effective=mask_config(effective),
             env_version=collect_env_version(),
             rules_version=rules_version,
             rules_overrides=tuple(rules_overrides),
-            seed=collect_seed(config),
+            seed=collect_seed(effective),
             assembly_notes=tuple(assembly_notes),
             version_gate=version_gate,
+            analysis=dict(effective["analysis"]),
+            delisted_settlement=str(effective["run"]["delisted_settlement"]),
         )
 
     def completed(self, metrics: Mapping[str, float]) -> RunManifest:
@@ -298,6 +346,9 @@ class RunManifest:
             "version_gate": self.version_gate,
             # C-1（§163）：键恒在（旧读取器忽略即可）
             "is_empty": self.is_empty,
+            # B1-1（REQ-20261218-02）：两键恒在；旧产物缺键由 from_dict → None
+            "analysis": dict(self.analysis) if self.analysis is not None else None,
+            "delisted_settlement": self.delisted_settlement,
         }
 
     @classmethod
@@ -339,6 +390,11 @@ class RunManifest:
             version_gate=data.get("version_gate"),
             # C-1（§163）：旧产物无该键 ⇒ False（非空跑）
             is_empty=bool(data.get("is_empty", False)),
+            # B1-1：旧产物无该键 ⇒ None（读取语义按默认 252/0.0/`carry` 解释）
+            analysis=(
+                dict(data["analysis"]) if isinstance(data.get("analysis"), Mapping) else None
+            ),
+            delisted_settlement=data.get("delisted_settlement"),
         )
 
 
@@ -354,6 +410,7 @@ __all__ = [
     "collect_env_version",
     "collect_seed",
     "config_hash_of",
+    "effective_config",
     "metrics_digest_of",
     "new_run_id",
     "sha256_hex",

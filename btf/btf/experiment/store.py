@@ -150,6 +150,24 @@ def _enc_fill(fill: Any) -> dict[str, Any]:
         # F9（2026-10-06）：**滑点前基准价**（可空=旧产物）——报告据此单列
         # 「价内滑点成本」（`Fill.impact_cost`），修正 fee_ratio 低估。
         "ref_price": (None if getattr(fill, "ref_price", None) is None else float(fill.ref_price)),
+        # B4-3（REQ-20261218-02）：执行时点缩量审计字段（键恒在；旧产物无键，
+        # 读取端以 `.get`/`getattr` 默认兼容）
+        "requested_qty": (
+            None if getattr(fill, "requested_qty", None) is None else int(fill.requested_qty)
+        ),
+        "shrink_applied": bool(getattr(fill, "shrink_applied", False)),
+        "shrink_reason": getattr(fill, "shrink_reason", None),
+        "cash_before": (
+            None if getattr(fill, "cash_before", None) is None else float(fill.cash_before)
+        ),
+        "cash_after": (
+            None if getattr(fill, "cash_after", None) is None else float(fill.cash_after)
+        ),
+        # B5-2（REQ-20261218-02 D4）：TCA 成交维度（键恒在；旧产物缺键按 None 兼容）
+        "algo": getattr(fill, "algo", None),
+        "venue": getattr(fill, "venue", None),
+        "time_bucket": getattr(fill, "time_bucket", None),
+        "active_passive": getattr(fill, "active_passive", None),
     }
 
 
@@ -164,6 +182,8 @@ def _enc_order(order: Any) -> dict[str, Any]:
         "created_at": _ymd(order.created_at),
         "tif": order.tif,
         "tag": order.tag,
+        # B5-2（D4）：可选执行算法标签（旧产物/未标注 ⇒ None）
+        "algo": getattr(order, "algo", None),
     }
 
 
@@ -195,12 +215,24 @@ def _enc_trade(trade: Any) -> dict[str, Any]:
 
 
 def _enc_rejection(pair: Any) -> dict[str, Any]:
-    """拒单：引擎产出 (Order, Rejection) 元组。"""
+    """拒单：引擎产出 (Order, Rejection) 元组。
+
+    B4-3（REQ-20261218-02）：追加审计字段 `reason` / `requested_qty` /
+    `affordable_qty` / `cash_before`（键恒在，不适用 ⇒ null；旧产物无键，
+    读取端 `.get` 兼容；`code`/`message` 兼容不变）。
+    """
     order, rejection = pair if isinstance(pair, tuple) else (pair, None)
     out: dict[str, Any] = {"order": _enc_order(order)}
     if rejection is not None:
         out["code"] = rejection.code.value
         out["message"] = rejection.message
+        out["reason"] = getattr(rejection, "reason", None)
+        rq = getattr(rejection, "requested_qty", None)
+        out["requested_qty"] = None if rq is None else int(rq)
+        aq = getattr(rejection, "affordable_qty", None)
+        out["affordable_qty"] = None if aq is None else int(aq)
+        cb = getattr(rejection, "cash_before", None)
+        out["cash_before"] = None if cb is None else float(cb)
     return out
 
 

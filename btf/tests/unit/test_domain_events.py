@@ -106,8 +106,9 @@ class TestOrderDomain:
         assert (z.commission, z.stamp_duty, z.transfer_fee, z.total) == (0.0, 0.0, 0.0, 0.0)
 
     def test_reject_code_eight(self):
-        """拒单八 code 全集（18 号 2.4 六项 + M2 5.2 RISK_REJECTED +
-        v0.5 V5-6 VOLUME_CAP——VPP 撮合量上限不足一手）。"""
+        """拒单九 code 全集（18 号 2.4 六项 + M2 5.2 RISK_REJECTED +
+        v0.5 V5-6 VOLUME_CAP——VPP 撮合量上限不足一手 +
+        REQ-20261218-02 B1-4 LIMIT_UNSUPPORTED——限价单 fail-closed）。"""
         assert {c.name for c in RejectCode} == {
             "SUSPENDED",
             "LIMIT_UP",
@@ -117,6 +118,7 @@ class TestOrderDomain:
             "VOLUME_CAP",
             "INSUFFICIENT_CASH",
             "RISK_REJECTED",
+            "LIMIT_UNSUPPORTED",
         }
 
 

@@ -43,6 +43,7 @@ from btf.experiment.manifest import (
     RunManifest,
     collect_env_version,
     config_hash_of,
+    effective_config,
     metrics_digest_of,
     new_run_id,
 )
@@ -199,6 +200,25 @@ class TestManifest:
         back = RunManifest.from_dict(json.loads(json.dumps(m.to_dict())))
         assert back == m
 
+    def test_effective_analysis_and_delisted_settlement_backfilled(self):
+        """B1-1（REQ-20261218-02）：新 run 生效口径回填（252/0.0/carry）→ config_hash。"""
+        m = RunManifest.skeleton(CONFIG)
+        assert m.analysis == {"annualization_factor": 252, "risk_free_rate": 0.0}
+        assert m.delisted_settlement == "carry"
+        assert m.config_effective["analysis"] == m.analysis
+        assert m.config_effective["run"]["delisted_settlement"] == "carry"
+        assert m.config_hash == config_hash_of(effective_config(CONFIG))
+        d = m.to_dict()
+        assert d["analysis"] == m.analysis and d["delisted_settlement"] == "carry"
+
+    def test_old_manifest_without_new_keys_reads_none(self):
+        """B1-1：旧产物缺 analysis/delisted_settlement 键 ⇒ None（按默认语义解释）。"""
+        d = RunManifest.skeleton(CONFIG).to_dict()
+        d.pop("analysis")
+        d.pop("delisted_settlement")
+        old = RunManifest.from_dict(d)
+        assert old.analysis is None and old.delisted_settlement is None
+
     def test_run_id_format(self):
         """run_id = 时间戳 + config_hash 前 6 位（08 §13.2）。"""
         import datetime as dt
@@ -309,6 +329,70 @@ class TestLocalRunStore:
         assert bundle.rejections[0]["code"] == "insufficient_cash"
         assert bundle.snapshots[0].total_value == pytest.approx(10_000.0)
         assert "total_return" in bundle.metrics
+
+    def test_fill_and_rejection_audit_fields_serialized(self, tmp_path):
+        """B4-3：fills/rejections 审计字段落盘（键恒在）；旧对象缺省按 None/False。"""
+        store = LocalRunStore(tmp_path)
+        m = store.create_run(CONFIG)
+        fill = Fill(
+            fill_id="F9",
+            order_id="O9",
+            symbol=SYM,
+            side=OrderSide.BUY,
+            qty=100,
+            price=10.0,
+            fee=Fee(commission=5.0, stamp_duty=0.0, transfer_fee=0.01, total=5.01),
+            fill_date=D("20150106"),
+            fill_timing="open",
+            ref_price=10.0,
+            requested_qty=300,
+            shrink_applied=True,
+            shrink_reason="insufficient_cash",
+            cash_before=1005.01,
+            cash_after=0.0,
+        )
+        legacy = mk_fill(OrderSide.SELL, 100, 10.5, 5.0, "F10", "20150107")
+        store.save_fills(m.run_id, [fill, legacy])
+        rows = [
+            json.loads(line)
+            for line in (tmp_path / m.run_id / FILLS).read_text(encoding="utf-8").splitlines()
+        ]
+        assert rows[0]["requested_qty"] == 300 and rows[0]["shrink_applied"] is True
+        assert rows[0]["shrink_reason"] == "insufficient_cash"
+        assert rows[0]["cash_before"] == 1005.01 and rows[0]["cash_after"] == 0.0
+        # 旧形态 Fill（未设审计字段）⇒ 键仍在，值为 None/False
+        assert rows[1]["requested_qty"] is None and rows[1]["shrink_applied"] is False
+        assert rows[1]["shrink_reason"] is None and rows[1]["cash_before"] is None
+
+        order = Order(
+            order_id="O2",
+            symbol=SYM,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            qty=100,
+            limit_price=None,
+            created_at=D("20150106"),
+        )
+        rej = Rejection(
+            RejectCode.INSUFFICIENT_CASH,
+            "现金不足：缩量后不足一手",
+            reason="below_lot_after_cash_shrink",
+            requested_qty=100,
+            affordable_qty=0,
+            cash_before=500.0,
+        )
+        store.save_rejections(m.run_id, [(order, rej), (order, Rejection(RejectCode.SUSPENDED))])
+        rej_rows = [
+            json.loads(line)
+            for line in (tmp_path / m.run_id / REJECTIONS).read_text(encoding="utf-8").splitlines()
+        ]
+        assert rej_rows[0]["code"] == "insufficient_cash"
+        assert rej_rows[0]["reason"] == "below_lot_after_cash_shrink"
+        assert rej_rows[0]["requested_qty"] == 100 and rej_rows[0]["affordable_qty"] == 0
+        assert rej_rows[0]["cash_before"] == 500.0
+        # 不适用审计字段 ⇒ 键恒在、值为 null
+        assert rej_rows[1]["code"] == "suspended"
+        assert rej_rows[1]["reason"] is None and rej_rows[1]["affordable_qty"] is None
 
     def test_load_missing_run(self, tmp_path):
         with pytest.raises(FileNotFoundError):

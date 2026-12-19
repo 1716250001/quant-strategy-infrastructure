@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import statistics
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -42,10 +43,12 @@ __all__ = [
     "SelfCheckError",
     "adhoc_run",
     "assemble_assumptions",
+    "assemble_tca",
     "build_dataset",
     "build_report_file",
     "cold_backup",
     "collect_lint_sources",
+    "compute_cost_split",
     "data_axis_problems",
     "default_selfcheck_report_path",
     "filter_btf_env",
@@ -64,6 +67,7 @@ __all__ = [
     "run_mc",
     "run_selfcheck",
     "run_walk_forward",
+    "s0_disclosure_rows",
 ]
 
 
@@ -420,7 +424,213 @@ def assemble_assumptions(store: Any, bundle: Any) -> Any:
         rules_version=bundle.manifest.rules_version,
         rules_overrides=tuple(bundle.manifest.rules_overrides),
         degraded=(degraded,) if degraded else (),
+        disclosure=s0_disclosure_rows(bundle),
     )
+
+
+def compute_cost_split(bundle: Any) -> dict[str, Any]:
+    """成本三项拆分（**REQ-20261218-02 B1-3**；报告层确定性纯函数，复算源=fills+snapshots）。
+
+    口径（与 `analytics.metrics.FeeRatio` 同源）：
+        显性费用  total_fees   = Σ fill.fee.total                        （元）
+        价内滑点  impact_cost  = Σ qty × (price − ref_price) × 方向号    （元，正=不利）
+        总成本    total_cost   = total_fees + impact_cost（**仅显性费用+价内滑点**；
+                    延迟/机会成本归 TCA 批，不在此口径内）
+        分母      mean_nav     = mean(快照 total_value)（FeeRatio 同源）
+                  turnover     = Σ fill.qty × fill.price（总成交额，双边）
+    输出比率：`fee_ratio_explicit`（数值上等于 `fee_ratio`，不改 metrics 键名/口径）/
+    `slippage_ratio` / `total_cost_ratio`（占 mean_nav），以及三项占 turnover 的
+    `*_to_turnover`。
+
+    **诚实边界**：存在 `ref_price is None` 的 fill ⇒ 价内滑点不可得
+    （`impact_cost=None`、相关比率 None），同时给出可得笔数 `n_impact_available`
+    与可得部分金额 `impact_cost_available`——不把缺项静默当 0。无快照（mean_nav
+    为 None/0）⇒ 占 NAV 比率 None（除零不臆造）。
+    """
+    fills = list(getattr(bundle, "fills", None) or [])
+    total_fees = 0.0
+    turnover = 0.0
+    impact = 0.0
+    missing = 0
+    for f in fills:
+        if isinstance(f, Mapping):
+            price = f.get("price")
+            qty = f.get("qty")
+            ref = f.get("ref_price")
+            side = f.get("side")
+            fee = (f.get("fee") or {}).get("total")
+        else:
+            price = getattr(f, "price", None)
+            qty = getattr(f, "qty", None)
+            ref = getattr(f, "ref_price", None)
+            side = getattr(getattr(f, "side", None), "value", None)
+            fee = getattr(getattr(f, "fee", None), "total", None)
+        if fee is not None:
+            total_fees += float(fee)
+        if price is None or qty is None:
+            missing += 1
+            continue
+        turnover += float(qty) * float(price)
+        if ref is None:
+            missing += 1
+            continue
+        delta = float(price) - float(ref)
+        if side == "sell":
+            delta = -delta
+        impact += float(qty) * delta
+    n_fills = len(fills)
+    n_available = n_fills - missing
+    impact_complete = missing == 0
+    navs: list[float] = []
+    for s in list(getattr(bundle, "snapshots", None) or []):
+        val = s.get("total_value") if isinstance(s, Mapping) else getattr(s, "total_value", None)
+        if val is not None:
+            navs.append(float(val))
+    mean_nav: float | None = statistics.fmean(navs) if navs else None
+
+    def _ratio(num: float | None, den: float | None) -> float | None:
+        if num is None or den is None or den == 0:
+            return None
+        return num / den
+
+    impact_cost: float | None = impact if impact_complete else None
+    total_cost: float | None = total_fees + impact_cost if impact_cost is not None else None
+    return {
+        "n_fills": n_fills,
+        "n_impact_available": n_available,
+        "mean_nav": mean_nav,
+        "turnover": turnover,
+        "total_fees": total_fees,
+        "impact_cost": impact_cost,
+        "impact_cost_available": impact,
+        "total_cost": total_cost,
+        "fee_ratio_explicit": _ratio(total_fees, mean_nav),
+        "slippage_ratio": _ratio(impact_cost, mean_nav),
+        "total_cost_ratio": _ratio(total_cost, mean_nav),
+        "fee_to_turnover": _ratio(total_fees, turnover),
+        "slippage_to_turnover": _ratio(impact_cost, turnover),
+        "total_cost_to_turnover": _ratio(total_cost, turnover),
+    }
+
+
+def _fmt_ratio(value: float | None) -> str:
+    return "N/A" if value is None else f"{value:.6f}"
+
+
+def _fmt_amount(value: float | None) -> str:
+    return "N/A" if value is None else f"{value:,.2f} 元"
+
+
+def _cost_disclosure_rows(split: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """成本三项披露行（B1-3 输出 → 报告文本；占 NAV / 占成交额 / 金额）。"""
+
+    def _row(label: str, nav: float | None, turn: float | None, amt: float | None) -> str:
+        return (
+            f"{_fmt_ratio(nav)}（占平均 NAV）/ {_fmt_ratio(turn)}（占成交额）/ {_fmt_amount(amt)}"
+        )
+
+    rows: list[tuple[str, str]] = [
+        (
+            "成本拆分 · 显性费用（fee_ratio_explicit）",
+            _row(
+                "fee",
+                split["fee_ratio_explicit"],
+                split["fee_to_turnover"],
+                split["total_fees"],
+            )
+            + "（Σ fee.total；与 fee_ratio 同口径）",
+        )
+    ]
+    if split["impact_cost"] is None:
+        rows.append(
+            (
+                "成本拆分 · 价内滑点（slippage_ratio）",
+                (
+                    f"N/A（{split['n_fills']} 笔中 {split['n_impact_available']} 笔有 "
+                    f"ref_price；可得部分 ≈ {split['impact_cost_available']:,.2f} 元；"
+                    "缺 ref_price 不可得，不臆造）"
+                ),
+            )
+        )
+        rows.append(
+            (
+                "成本拆分 · 总成本（total_cost_ratio）",
+                "N/A（价内滑点不可得；口径=显性费用+价内滑点）",
+            )
+        )
+        return rows
+    rows.append(
+        (
+            "成本拆分 · 价内滑点（slippage_ratio）",
+            _row(
+                "slip",
+                split["slippage_ratio"],
+                split["slippage_to_turnover"],
+                split["impact_cost"],
+            )
+            + "（Σ qty×(price−ref_price)×方向号）",
+        )
+    )
+    rows.append(
+        (
+            "成本拆分 · 总成本（total_cost_ratio）",
+            _row(
+                "total",
+                split["total_cost_ratio"],
+                split["total_cost_to_turnover"],
+                split["total_cost"],
+            )
+            + "（口径=显性费用+价内滑点；延迟/机会成本归 TCA）",
+        )
+    )
+    return rows
+
+
+def s0_disclosure_rows(bundle: Any) -> tuple[tuple[str, str], ...]:
+    """S0 口径与成本披露行（**REQ-20261218-02 B1-2/B1-3**；报告「假设与披露」固定行）。
+
+    **渲染区分**：仅当 `bundle.manifest.analysis is not None`（新 run）返回行；
+    旧产物（`from_dict` 缺键 ⇒ None）返回空元组 ⇒ 报告 HTML 逐字节不变。
+    年化基数/Rf/Sharpe 样本口径/退市残值口径/订单类型 + 成本三项。
+    """
+    from btf.config.defaults import (
+        DEFAULT_ANNUALIZATION,
+        DEFAULT_DELISTED_SETTLEMENT,
+        DEFAULT_RISK_FREE_RATE,
+    )
+
+    manifest = getattr(bundle, "manifest", None)
+    analysis = getattr(manifest, "analysis", None)
+    if analysis is None:
+        return ()
+    ann = int(analysis.get("annualization_factor", DEFAULT_ANNUALIZATION))
+    rf = float(analysis.get("risk_free_rate", DEFAULT_RISK_FREE_RATE))
+    ds = getattr(manifest, "delisted_settlement", None) or DEFAULT_DELISTED_SETTLEMENT
+    rows: list[tuple[str, str]] = [
+        (
+            "年化基数（annualization_factor）",
+            f"{ann}（口径：年化收益 (1+R)^(f/periods)−1；年化波动 std×√f；夏普 ×√f；换手 ×f/periods）",
+        ),
+        (
+            "无风险利率（Rf）",
+            f"{rf}（年化；几何日化 (1+rf)^(1/f)−1；Sharpe 用）",
+        ),
+        (
+            "Sharpe 样本口径",
+            "all_effective_days（全部有效日收益；排除首日）",
+        ),
+        (
+            "退市残值口径（delisted_settlement）",
+            f"{ds}（carry=末次已知收盘价携带 / writeoff=按 0 核销 / "
+            "writeoff_at_delist=退市次日起逐日扣减；有退市持仓时另见退市持仓残值披露）",
+        ),
+        (
+            "订单类型",
+            "仅支持 MARKET；LIMIT 一律拒单（limit_unsupported），不撮合（fail-closed）",
+        ),
+    ]
+    rows.extend(_cost_disclosure_rows(compute_cost_split(bundle)))
+    return tuple(rows)
 
 
 def slippage_cost_text(bundle: Any, model: str = "") -> str:
@@ -474,6 +684,86 @@ def slippage_cost_text(bundle: Any, model: str = "") -> str:
     return f"≈ {total:,.2f} 元{tail}"
 
 
+def assemble_tca(bundle: Any) -> dict[str, Any] | None:
+    """TCA 章节数据（**REQ-20261218-02 D4 / B5-2**）。
+
+    仅当新 run 的生效配置 `execution.algo` 为 **非默认**（`twap`/`pov`）时返回
+    dict（供 `viz.report.ReportBuilder(tca=...)` 渲染 TCA 章节）；旧 run/缺键/
+    默认 `next_open` ⇒ `None`（报告不插章节，HTML 与旧版逐字节一致）。
+    数据只读产物 `fills`/`rejections`（不依赖引擎内存态、不读盘行情）；不可得
+    维度（venue/active_passive/无 L2、延迟需昨收 forward、机会成本需前向价格）
+    **显式披露 N/A，不臆造**。
+    """
+    from btf.analytics.tca import tca_summary
+    from btf.execution import algos
+
+    mf = getattr(bundle, "manifest", None)
+    cfg = getattr(mf, "config_effective", None) or {}
+    if not isinstance(cfg, Mapping):
+        cfg = {}
+    exec_cfg = cfg.get("execution") or {}
+    if not isinstance(exec_cfg, Mapping):
+        exec_cfg = {}
+    algo = str(exec_cfg.get("algo") or algos.DEFAULT_ALGO)
+    if algo not in ("twap", "pov"):
+        return None
+    raw_params = exec_cfg.get("algo_params") or {}
+    if not isinstance(raw_params, Mapping):
+        raw_params = {}
+    try:
+        params: dict[str, Any] = algos.validate_algo(algo, dict(raw_params))
+    except algos.AlgoConfigError:
+        params = dict(raw_params)
+    hp = exec_cfg.get("handler_params") or {}
+    vpp_raw = hp.get("volume_participation") if isinstance(hp, Mapping) else None
+    vpp: float | None = None
+    if isinstance(vpp_raw, (int, float)) and not isinstance(vpp_raw, bool):
+        vpp = float(vpp_raw)
+    eff_rate: float | None = None
+    if algo == "pov" and "rate" in params:
+        eff_rate = algos.pov_effective_rate(float(params["rate"]), vpp)
+    fills = list(getattr(bundle, "fills", None) or [])
+    rejections = list(getattr(bundle, "rejections", None) or [])
+
+    def _fget(f: Any, key: str, default: Any = None) -> Any:
+        if isinstance(f, Mapping):
+            return f.get(key, default)
+        return getattr(f, key, default)
+
+    twap_merged_orders = 0
+    if algo == "twap":
+        n_slices = int(params.get("n_slices", algos.TWAP_SLICES_DEFAULT))
+        by_order: dict[str, int] = {}
+        for f in fills:
+            if _fget(f, "algo") != "twap":
+                continue
+            oid = str(_fget(f, "order_id", "") or "")
+            by_order[oid] = by_order.get(oid, 0) + 1
+        twap_merged_orders = sum(1 for c in by_order.values() if 0 < c < n_slices)
+    summary = tca_summary(fills, rejections, forward=None)
+    disclosures = [
+        "无 L2 盘口：venue / active_passive 不可得，记 N/A（覆盖度见下表）",
+        "无日内价格路径：TWAP/POV 为日 bar 级近似（各片价=bar.open 经滑点模型）；真实分钟回放等 REQ-20261218-01 D5",
+        "延迟成本需信号日昨收（forward）输入：报告装配只读产物 fills/rejections → 延迟成本/合计标 N/A，证据 JSON 提供",
+        "机会成本 h=1/5/20 需前向价格：报告不臆造；由证据工具输出（truncated 边界显式标记）",
+    ]
+    if algo == "pov":
+        rate = float(params.get("rate", algos.POV_RATE_DEFAULT))
+        if vpp is not None and eff_rate is not None and eff_rate < rate:
+            disclosures.append(
+                f"POV 与 handler_params.volume_participation 同时配置：取更严 min(rate={rate:g}, vpp={vpp:g}) = {eff_rate:g}"
+            )
+    return {
+        "algo": algo,
+        "algo_params": params,
+        "vpp_config": vpp,
+        "effective_pov_rate": eff_rate,
+        "twap_merged_orders": twap_merged_orders,
+        "summary": summary,
+        "disclosures": disclosures,
+    }
+
+
 def build_report_file(
     run_id: str,
     *,
@@ -485,6 +775,8 @@ def build_report_file(
 
     `selfcheck_path`（**opt-in**，REQ-20261217-01）：传入时读取
     `selfcheck_report.json` 并注入「回测自检」章节；不传 ⇒ HTML 与旧版逐字节一致。
+    TCA 章节（**D4 / B5-2**）：仅新 run 且 `execution.algo` 非默认（twap/pov）时
+    自动注入；旧 run / 默认 next_open ⇒ 不注入（HTML 零回归）。
     """
     from btf.runtime import BTFRuntime, make_store
     from btf.viz.report import ReportBuilder
@@ -492,8 +784,12 @@ def build_report_file(
     store = make_store(out_dir)
     bundle = BTFRuntime().load_run(run_id, store=store)
     selfcheck_data = load_selfcheck_report(selfcheck_path) if selfcheck_path is not None else None
+    tca_data = assemble_tca(bundle)
     html = ReportBuilder(
-        bundle, assemble_assumptions(store, bundle), selfcheck=selfcheck_data
+        bundle,
+        assemble_assumptions(store, bundle),
+        selfcheck=selfcheck_data,
+        tca=tca_data,
     ).build()
     target = Path(out) if out else Path(store.run_dir(run_id)) / "report.html"
     target.parent.mkdir(parents=True, exist_ok=True)

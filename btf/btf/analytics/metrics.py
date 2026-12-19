@@ -45,16 +45,19 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from btf.config.defaults import DEFAULT_ANNUALIZATION, DEFAULT_RISK_FREE_RATE
 from btf.domain.contracts import CONTRACT_VERSION
 
 logger = logging.getLogger(__name__)
 
 #: 降级值（04 §8.5 扩展点 8：指标异常不中断）
 NAN = math.nan
-#: 默认年化交易日（A 股）
-DEFAULT_ANNUALIZATION = 252
-#: 默认无风险利率（年化）
-DEFAULT_RISK_FREE = 0.0
+#: 默认年化交易日（A 股）——**单源 `btf.config.defaults`**（REQ-20261218-02 B1-1；
+#: 本模块再导出同名常量，下游 `from btf.analytics.metrics import DEFAULT_ANNUALIZATION` 不变）
+# DEFAULT_ANNUALIZATION 由上方 import 提供（数值仍 252）
+#: 默认无风险利率（年化）——单源 `btf.config.defaults.DEFAULT_RISK_FREE_RATE`；
+#: 保留本地名 `DEFAULT_RISK_FREE`（既有对外导出名不变）
+DEFAULT_RISK_FREE = DEFAULT_RISK_FREE_RATE
 
 
 # ─────────────────────────────────────────────────────────────

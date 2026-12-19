@@ -140,6 +140,83 @@ class TestRejections:
         assert rejs[0][1].code is RejectCode.INSUFFICIENT_CASH
 
 
+class TestLimitUnsupported:
+    """⓪ LIMIT_UNSUPPORTED（REQ-20261218-02 B1-4）：限价单 fail-closed 拒单。"""
+
+    def test_limit_order_rejected_not_filled(self):
+        """LIMIT 单不按开盘价成交：拒单码 LIMIT_UNSUPPORTED。"""
+        sc = t_plus1_scenario()
+        pf = Portfolio(cash=100_000.0)
+        h = NextOpenHandler(instruments=sc.instruments)
+        order = Order(
+            order_id="O_LIMIT",
+            symbol="000001.SZ",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            qty=100,
+            limit_price=9.5,
+            created_at=D1,
+        )
+        fills, rejs = h.execute([order], D2, _section(sc, D2), sc.feed.trading_states(D2), pf)
+        assert not fills
+        assert len(rejs) == 1
+        assert rejs[0][1].code is RejectCode.LIMIT_UNSUPPORTED
+        assert "限价单未实现：仅支持 MARKET" in rejs[0][1].message
+        assert pf.cash == 100_000.0  # 拒单不动现金
+
+    def test_market_order_with_limit_price_rejected(self):
+        """MARKET + 非空 limit_price 也拒（不放行半限价语义）。"""
+        sc = t_plus1_scenario()
+        pf = Portfolio(cash=100_000.0)
+        h = NextOpenHandler(instruments=sc.instruments)
+        order = Order(
+            order_id="O_MKT_LIMIT",
+            symbol="000001.SZ",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            qty=100,
+            limit_price=10.0,
+            created_at=D1,
+        )
+        fills, rejs = h.execute([order], D2, _section(sc, D2), sc.feed.trading_states(D2), pf)
+        assert not fills and rejs[0][1].code is RejectCode.LIMIT_UNSUPPORTED
+
+    def test_limit_check_precedes_suspended(self):
+        """首查：即使停牌日（① SUSPENDED 条件成立），LIMIT 仍先判 LIMIT_UNSUPPORTED。"""
+        sc = suspend_scenario()  # 000002.SZ D3 停牌（无 bar）
+        pf = Portfolio(cash=100_000.0)
+        h = NextOpenHandler(instruments=sc.instruments)
+        order = Order(
+            order_id="O_LIMIT_SUSP",
+            symbol="000002.SZ",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            qty=100,
+            limit_price=7.5,
+            created_at=D1,
+        )
+        fills, rejs = h.execute([order], D3, {}, sc.feed.trading_states(D3), pf)
+        assert not fills
+        assert rejs[0][1].code is RejectCode.LIMIT_UNSUPPORTED
+
+    def test_sell_limit_also_rejected(self):
+        """卖出限价单同样 fail-closed 拒单。"""
+        sc = t_plus1_scenario()
+        pf = Portfolio(cash=100_000.0)
+        h = NextOpenHandler(instruments=sc.instruments)
+        order = Order(
+            order_id="O_SELL_LIMIT",
+            symbol="000001.SZ",
+            side=OrderSide.SELL,
+            order_type=OrderType.LIMIT,
+            qty=100,
+            limit_price=10.5,
+            created_at=D1,
+        )
+        fills, rejs = h.execute([order], D2, _section(sc, D2), sc.feed.trading_states(D2), pf)
+        assert not fills and rejs[0][1].code is RejectCode.LIMIT_UNSUPPORTED
+
+
 class TestNextOpenFill:
     def test_fill_at_open_price_with_fee(self):
         """成交价=开盘价（无滑点）；费用入账；守恒式成立。"""

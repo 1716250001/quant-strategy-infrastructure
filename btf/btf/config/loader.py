@@ -3,7 +3,8 @@
 
     L1 内置默认（本模块 DEFAULTS）
     L2 环境变量 BTF_<SECTION>__<KEY>（"__" 表层间嵌套；值类型自动推断
-       bool/int/float/str；BTF_DATA_DIR/BTF_OUTPUT_DIR 属路径层专用，此处跳过）
+       bool/int/float/str；BTF_DATA_DIR/BTF_OUTPUT_DIR/BTF_THRESHOLDS_PATH
+       属路径层专用，此处跳过）
     L3 用户 YAML（pyyaml safe_load；顶层必须映射）
     L4 CLI 参数覆盖（调用方以 dict 传入；bt run --set 已交付）
 
@@ -23,8 +24,8 @@ from typing import Any
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _FLOAT_RE = re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
 
-#: 路径层专用环境变量（btf.config.paths 单一真源），不进配置合并
-_PATH_ENV = {"BTF_DATA_DIR", "BTF_OUTPUT_DIR"}
+#: 路径层专用环境变量（btf.config.paths / btf.config.thresholds 单一真源），不进配置合并
+_PATH_ENV = {"BTF_DATA_DIR", "BTF_OUTPUT_DIR", "BTF_THRESHOLDS_PATH"}
 
 #: 内置默认（04 §8.5 降级策略：handler/cost/slippage/rebalancer 有默认值；
 #: 完整性策略缺省 fail-fast 不静默跳过；策略/期间/数据源必须用户显式声明）

@@ -155,6 +155,21 @@
       "additionalProperties": false,
       "properties": {
         "handler": { "type": "string", "minLength": 1 },
+        "cash_shrink": {
+          "type": "boolean",
+          "default": true,
+          "description": "执行时点现金缩量（REQ-20261218-02 B4）：true（缺省）= 买入现金不足时按实际成交价+费用模型求最大整手缩量成交（≥1 手成交并落审计字段；<1 手拒 insufficient_cash + reason=below_lot_after_cash_shrink）；false = 旧行为（现金不足整单拒）。生效值随 manifest config_effective 留痕"
+        },
+        "algo": {
+          "type": "string",
+          "enum": ["next_open", "twap", "pov"],
+          "default": "next_open",
+          "description": "执行算法（REQ-20261218-02 B5-1）：next_open（缺省，T+1 开盘单笔撮合，逐位零回归）| twap（片等时切分，默认 N=4、可配 1–8，跳过午休/集合竞价）| pov（参与率上限 rate 缺省 0.10、硬上限 0.30；与 handler_params.volume_participation 取更严 min 并披露）。缺省 next_open 由装配期写入 config_effective 留痕，成交路径不变"
+        },
+        "algo_params": {
+          "type": "object",
+          "description": "执行算法参数（REQ-20261218-02 B5-1，装配期校验，非法/越界 → ConfigError）：twap → {n_slices: 1–8，缺省 4}；pov → {rate: (0, 0.30]，缺省 0.10}；next_open 不接受参数（缺省/空 object）"
+        },
         "handler_params": {
           "type": "object",
           "description": "ExecutionHandler 构造参数（volume_participation∈(0,1]：VPP 撮合量上限，**缺省 0.05**——RC-02，2026-10-05；显式 `null` 或空 dict `{}` = 不启用，回到 v0.2 全成或全拒语义）"
@@ -285,7 +300,7 @@
           }
         }
       },
-      "description": "指标口径（19 号 P1-7：runtime 原读取该段但 schema 缺失——永远无法经合法配置传入，Sharpe/超额跨区间不可比）"
+      "description": "指标口径（19 号 P1-7：runtime 原读取该段但 schema 缺失——永远无法经合法配置传入，Sharpe/超额跨区间不可比）。REQ-20261218-02 B1：新 run 在 manifest 回填生效值（annualization_factor 缺省 252 / risk_free_rate 缺省 0.0）并随 config_effective 留痕"
     }
   }
 }

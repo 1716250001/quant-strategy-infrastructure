@@ -74,6 +74,10 @@ class Assumptions:
     #: 口径披露（P1-NEW-5，19 号 §22.2）：宇宙/基准等**结论前提**——原
     #: `runtime.assembly_notes` 零消费者（只落日志），跨区间/跨实验不可比
     assembly: tuple[str, ...] = ()
+    #: S0 口径与成本披露行（REQ-20261218-02 B1-2/B1-3）：(项目, 取值) 二元组。
+    #: 仅新 run（`manifest.analysis is not None`）由 `app.assemble_assumptions`
+    #: 注入；旧 run / 未注入 ⇒ 空元组 ⇒ 本节 HTML **逐字节不变**。
+    disclosure: tuple[tuple[str, str], ...] = ()
 
 
 def format_matching(name: str) -> str:
@@ -407,6 +411,7 @@ class ReportBuilder:
         title: str | None = None,
         *,
         selfcheck: Mapping[str, Any] | None = None,
+        tca: Mapping[str, Any] | None = None,
     ):
         self.bundle = bundle
         # 派生披露在构造期**一次性**并入（19 号 R1-5/P0-3）——放 build() 内
@@ -429,6 +434,10 @@ class ReportBuilder:
         # **REQ-20261217-01（opt-in）**：自检章节（只消费 plain dict；viz 不 import
         # analytics/experiment）。`None` ⇒ 报告与旧版逐字节一致（零回归）。
         self.selfcheck = dict(selfcheck) if selfcheck is not None else None
+        # **REQ-20261218-02 D4 / B5-2（opt-in）**：TCA 章节（只消费 plain dict；
+        # viz 不 import analytics）。仅 algo 非默认（twap/pov）的新 run 由
+        # `app.assemble_tca` 注入；`None` ⇒ 报告与旧版逐字节一致（零回归）。
+        self.tca = dict(tca) if tca is not None else None
 
     # ── 构建 ──
     def build(self, *, include_assumptions: bool = True) -> str:
@@ -531,6 +540,24 @@ class ReportBuilder:
             else:
                 sections.append(sc_section)
 
+        # **REQ-20261218-02 D4 / B5-2（opt-in）**：TCA 章节（仅 algo 非默认注入；
+        # `None` ⇒ 不插入，旧 HTML/默认 next_open 新 run 逐字节零回归）。
+        if self.tca is not None:
+            tca_section = {
+                "id": "tca",
+                "title": "TCA（交易成本分析）",
+                "html": self._tca_html(),
+            }
+            ids = [s["id"] for s in sections]
+            if "selfcheck" in ids:
+                sections.insert(ids.index("selfcheck") + 1, tca_section)
+            elif "assumptions" in ids:
+                sections.insert(ids.index("assumptions") + 1, tca_section)
+            elif "reproduce" in ids:
+                sections.insert(ids.index("reproduce"), tca_section)
+            else:
+                sections.append(tca_section)
+
         env = Environment(autoescape=True, undefined=StrictUndefined)
         template = env.from_string(_TEMPLATE)
         manifest = self.bundle.manifest
@@ -596,7 +623,167 @@ class ReportBuilder:
             )
         else:
             html += "<p class='note'>无拒单记录</p>"
-        return html
+        return html + self._cash_shrink_stats()
+
+    def _cash_shrink_stats(self) -> str:
+        """执行时点缩量统计（**REQ-20261218-02 B4-3**）。
+
+        仅新 run（`config_effective.execution.cash_shrink` 键存在）渲染；旧 run
+        / 合成产物无该键 ⇒ 空串（报告 HTML 逐字节不变）。数据直读产物
+        `fills` / `rejections`（不依赖引擎内存态——重载产物同样可算）。
+        """
+        cfg = dict(getattr(self.bundle.manifest, "config_effective", None) or {})
+        exec_cfg = cfg.get("execution") or {}
+        if "cash_shrink" not in exec_cfg:
+            return ""
+        n_shrink = 0
+        shrink_qty = 0
+        shrink_amount = 0.0
+        for f in self.bundle.fills:
+            if not f.get("shrink_applied"):
+                continue
+            req = f.get("requested_qty")
+            qty = int(f.get("qty") or 0)
+            delta = (int(req) - qty) if req is not None else 0
+            if delta <= 0:
+                continue
+            n_shrink += 1
+            shrink_qty += delta
+            shrink_amount += delta * float(f.get("price") or 0.0)
+        below_lot = sum(
+            1 for r in self.bundle.rejections if r.get("reason") == "below_lot_after_cash_shrink"
+        )
+        rows = [
+            ["缩量笔数", n_shrink],
+            ["缩量股数", shrink_qty],
+            ["缩量金额（元）", _fmt(shrink_amount, 2)],
+            ["因缩量不足一手拒单数", below_lot],
+        ]
+        flag = exec_cfg.get("cash_shrink")
+        return f"<h3>现金缩量（execution.cash_shrink={_esc(flag)}）</h3>" + _table(
+            rows, ["项目", "数值"]
+        )
+
+    def _tca_html(self) -> str:
+        """TCA 章节（**D4 / B5-2**；数据来自 `app.assemble_tca` 注入的 plain dict）。
+
+        不可得维度（venue/active_passive/无 L2、无日内价格路径、延迟需昨收
+        forward、机会成本需前向价格）**统一披露 N/A**，不臆造数值。
+        """
+        tca = self.tca or {}
+        algo = str(tca.get("algo", "—"))
+        summary = tca.get("summary") or {}
+        n = summary.get("n_fills", 0)
+        notional = summary.get("notional", 0.0)
+        fees = summary.get("fees") or {}
+        ex = summary.get("execution") or {}
+        dl = summary.get("delay") or {}
+        tot = summary.get("total") or {}
+
+        def _v(value: Any) -> str:
+            return "N/A（不可得）" if value is None else _fmt(value, 4)
+
+        overview = [
+            ["成交笔数 / 成交额（元）", f"{n} / {_fmt(notional, 2)}"],
+            ["显性费用（元 / bps）", f"{_fmt(fees.get('total'), 2)} / {_v(fees.get('bps'))}"],
+            ["执行成本（价内，bps）", _v(ex.get("bps"))],
+            ["延迟成本（bps）", _v(dl.get("bps"))],
+            ["合计成本（bps）", _v(tot.get("bps"))],
+        ]
+        parts: list[str] = [
+            f"<h3>TCA 概览（execution.algo={_esc(algo)}）</h3>",
+            _table(overview, ["项目", "数值"]),
+        ]
+        param_rows: list[list[Any]] = [
+            ["algo", algo],
+            [
+                "algo_params",
+                json.dumps(dict(tca.get("algo_params") or {}), ensure_ascii=False, sort_keys=True),
+            ],
+        ]
+        if tca.get("effective_pov_rate") is not None:
+            vpp_note = (
+                f"（handler_params.volume_participation={tca.get('vpp_config')}，取更严 min）"
+                if tca.get("vpp_config") is not None
+                else ""
+            )
+            param_rows.append(
+                ["生效 POV 参与率", f"{_fmt(tca.get('effective_pov_rate'), 4)}{vpp_note}"]
+            )
+        if algo == "twap":
+            param_rows.append(["TWAP 末片合并（披露）", tca.get("twap_merged_orders", 0)])
+        parts.append(_table(param_rows, ["参数", "取值"]))
+        for key, label in (
+            ("by_side", "方向"),
+            ("by_year", "年度"),
+            ("by_symbol", "标的"),
+            ("by_time_bucket", "时间片"),
+        ):
+            group = summary.get(key) or []
+            if not group:
+                continue
+            rows = [
+                [
+                    g.get("key"),
+                    g.get("n"),
+                    _fmt(g.get("notional"), 2),
+                    _v(g.get("fee_bps")),
+                    _v(g.get("execution_bps")),
+                    _v(g.get("delay_bps")),
+                    _v(g.get("total_bps")),
+                ]
+                for g in group
+            ]
+            parts.append(
+                f"<h3>TCA 分层 · {label}</h3>"
+                + _table(
+                    rows,
+                    ["键", "笔数", "成交额（元）", "费用 bps", "执行 bps", "延迟 bps", "合计 bps"],
+                )
+            )
+        tail = summary.get("tail") or {}
+
+        def _tail_row(label: str, key: str) -> list[Any]:
+            s = tail.get(key) or {}
+            return [
+                label,
+                s.get("n", 0),
+                _fmt(s.get("p50"), 4),
+                _fmt(s.get("p90"), 4),
+                _fmt(s.get("p95"), 4),
+                _fmt(s.get("p99"), 4),
+                _fmt(s.get("max"), 4),
+            ]
+
+        tail_rows = [
+            _tail_row("费用 bps", "fee_bps"),
+            _tail_row("执行 bps", "execution_bps"),
+            _tail_row("延迟 bps", "delay_bps"),
+            _tail_row("合计 bps", "total_bps"),
+        ]
+        parts.append(
+            "<h3>TCA 尾部（每笔 bps 分位）</h3>"
+            + _table(tail_rows, ["分项", "n", "p50", "p90", "p95", "p99", "max"])
+        )
+        neg = summary.get("negative_share") or {}
+        neg_rows = [
+            [k, "N/A" if neg.get(k) is None else _fmt(neg.get(k), 4)]
+            for k in ("fee_bps", "execution_bps", "delay_bps", "total_bps")
+        ]
+        parts.append("<h3>TCA 负成本占比</h3>" + _table(neg_rows, ["分项", "占比"]))
+        cov = summary.get("coverage") or {}
+        cov_rows = []
+        for dim in ("algo", "venue", "time_bucket", "active_passive"):
+            c = cov.get(dim) or {}
+            desc = ", ".join(f"{k}={v}" for k, v in sorted(c.items())) or "N/A"
+            cov_rows.append([dim, desc])
+        parts.append(
+            "<h3>TCA 维度覆盖（不可得维度记 N/A）</h3>" + _table(cov_rows, ["维度", "取值分布"])
+        )
+        discs = list(tca.get("disclosures") or []) + list(summary.get("notes") or [])
+        if discs:
+            parts.append("<h3>TCA 披露与不可得维度</h3>" + _table([[d] for d in discs], ["披露"]))
+        return "".join(parts)
 
     def _assumptions_html(self) -> str:
         a = self.assumptions
@@ -642,9 +829,16 @@ class ReportBuilder:
         if a.slippage_cost:
             # F9（2026-10-06）：价内滑点成本单列（修正 fee_ratio 低估真实成本）
             cost_rows.append(["滑点成本（价内）", a.slippage_cost])
+        disclosure = list(a.disclosure)
+        disclosure_html = (
+            "<h3>S0 口径与成本披露</h3>" + _table([[k, v] for k, v in disclosure], ["项目", "披露"])
+            if disclosure
+            else ""
+        )
         return (
             "<h3>撮合与成本假设</h3>"
             + _table(cost_rows, ["项目", "取值"])
+            + disclosure_html
             + "<h3>口径与装配披露（P1-NEW-5）</h3>"
             + assembly_html
             + "<h3>费率分段明细（H3）</h3>"

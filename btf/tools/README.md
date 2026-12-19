@@ -16,6 +16,19 @@
     export_rules_mirror.py    规则镜像导出（四方 ④）
     align_mdcore.py / align_v77.py          口径对齐抽检
     run_qidian_rerun.py / run_v77_robustness.py  批次复跑脚本（有对应测试锚定）
+    check_data_assertions.py  独立数据质量门禁（REQ-20261218-02 D3/B2；不进 bt check/不改 selfcheck）：
+                              9 项断言（#13/#14/#15/#16/#18/#2/#10/#5/#9）+ 3 类 15m 告警
+                              （alert_dup >1‰ / alert_quiet 15m 等价语义 / alert_monotonic）+
+                              --self-test；退出码 0 无 FAIL / 1 有 FAIL / 2 用法或配置错；
+                              --out/--json 同构 data_assertions.v1 确定性输出；四元组白名单
+                              data_assertions_whitelist.json（{file,rule,reason,review_by}；
+                              缺项 rc=2；review_by < as_of → 过期 FAIL 不豁免）；只读数据根
+    s6_monitor.py             S6 Phase1 监控重放（REQ-20261218-02 D2/B6-2）：只读 btf run
+                              产物生成 monitor.v1（阈值全部来自包内 `thresholds.v1.json`；
+                              独立硬上限 `L5_single_weight_p1` 与策略 max_weight 取更严双显示；
+                              过期/停用规则不参与告警；确定性无墙钟——`as_of` 替代
+                              `generated_at`，同输入同参数输出逐字节一致；仅 stdlib+numpy+btf；
+                              退出码 0/1/2；熔断仅为跑后重放模拟）
     run_l2_ablation.py        L2 选股消融矩阵（7 臂 × 区间）；**HH-2 起 A5/A6 负控制
                               固化为例行对照入口**（`--a56`；每次运行输出对照块 vs
                               2026-10-01 冻结基线）；成本口径**显式 preRC**（GG-1 纪律）

@@ -264,3 +264,77 @@ class TestFormatHelpers:
         assert format_slippage("weird") == "weird"
         assert format_matching("next_open") == "next_open（T+1 开盘撮合）"
         assert format_matching("custom_handler") == "custom_handler"
+
+
+class TestS0DisclosureWiring:
+    """REQ-20261218-02 D1（B1-2/B1-3）：新 run 报告「假设与披露」披露行 + 成本三项。"""
+
+    def test_new_run_discloses_s0_rows_and_cost_split(self, feed_registered, tmp_path):
+        from dataclasses import replace
+
+        from btf.app.services import compute_cost_split
+
+        store, bundle = _run(
+            feed_registered,
+            tmp_path,
+            execution={
+                "handler": "next_open",
+                "cost_model": "flat_rate",
+                "rebalancer": "full",
+                "slippage": {"model": "pct", "params": {"pct": 0.002}},
+            },
+        )
+        m = bundle.manifest
+        assert m.analysis == {"annualization_factor": 252, "risk_free_rate": 0.0}
+        assert m.delisted_settlement == "carry"
+        assert m.config_effective["analysis"] == m.analysis
+        assert m.config_effective["run"]["delisted_settlement"] == "carry"
+        a = assemble_assumptions(store, bundle)
+        keys = [k for k, _v in a.disclosure]
+        for label in (
+            "年化基数（annualization_factor）",
+            "无风险利率（Rf）",
+            "Sharpe 样本口径",
+            "退市残值口径（delisted_settlement）",
+            "订单类型",
+        ):
+            assert label in keys, label
+        assert any("fee_ratio_explicit" in k for k in keys)
+        assert any("slippage_ratio" in k for k in keys)
+        assert any("total_cost_ratio" in k for k in keys)
+        html = ReportBuilder(bundle, a).build()
+        assert "S0 口径与成本披露" in html
+        assert "LIMIT 一律拒单（limit_unsupported）" in html
+        assert ReportBuilder(bundle, a).build() == html  # 幂等
+
+        # 独立复算（不复用被测实现）：fills + 快照
+        fills = bundle.fills
+        fees = sum(float(f["fee"]["total"]) for f in fills)
+        impact = sum(
+            int(f["qty"])
+            * (float(f["price"]) - float(f["ref_price"]))
+            * (-1 if f["side"] == "sell" else 1)
+            for f in fills
+        )
+        navs = [s.total_value for s in bundle.snapshots]
+        mean_nav = sum(navs) / len(navs)
+        turnover = sum(int(f["qty"]) * float(f["price"]) for f in fills)
+        assert fees > 0 and impact > 0
+        split = compute_cost_split(bundle)
+        assert split["total_fees"] == pytest.approx(fees, abs=1e-9)
+        assert split["impact_cost"] == pytest.approx(impact, abs=1e-9)
+        assert split["total_cost_ratio"] == pytest.approx((fees + impact) / mean_nav, abs=1e-12)
+        # 报告文本与独立复算逐位一致（6 位小数 → 误差 < 0.01% NAV）
+        assert f"{fees / mean_nav:.6f}（占平均 NAV）" in html
+        assert f"{impact / mean_nav:.6f}（占平均 NAV）" in html
+        assert f"{(fees + impact) / mean_nav:.6f}（占平均 NAV）" in html
+        assert f"{fees / turnover:.6f}（占成交额）" in html
+        assert f"{impact / turnover:.6f}（占成交额）" in html
+        assert f"{(fees + impact) / turnover:.6f}（占成交额）" in html
+        # 旧形态（manifest 无 analysis）⇒ 不渲染新披露行（HTML 兼容）
+        old_bundle = replace(bundle, manifest=replace(m, analysis=None, delisted_settlement=None))
+        assert assemble_assumptions(store, old_bundle).disclosure == ()
+        assert (
+            "S0 口径与成本披露"
+            not in ReportBuilder(old_bundle, assemble_assumptions(store, old_bundle)).build()
+        )

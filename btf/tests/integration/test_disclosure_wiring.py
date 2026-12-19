@@ -227,3 +227,51 @@ class TestAssemblyNotesReachReport:
         html = report.build() if hasattr(report, "build") else report.build_html()
         assert "口径与装配披露" in html
         assert "source=all 宇宙" in html, "宇宙口径未进报告（P1-NEW-5 回归）"
+
+
+class TestEffectiveConfigWiring:
+    """REQ-20261218-02 D1：生效口径回填 + `execution.cash_shrink` 随 manifest 留痕。"""
+
+    @staticmethod
+    def _cfg(execution: dict | None = None) -> dict:
+        cfg = {
+            "schema_version": "backtest.v1",
+            "run": {
+                "strategy": "tests.fixtures.buyhold:ConfigBuyHold",
+                "params": {"symbol": "000001.SZ", "weight": 0.9},
+                "universe": {"source": "explicit", "symbols": ["000001.SZ"]},
+                "period": {"start": "2015-01-05", "end": "2015-01-09"},
+                "initial_cash": 1_000_000,
+            },
+            "data": {"feed": FEED_NAME},
+            "risk": {"rules": [], "allow_empty_chain": True},
+        }
+        if execution is not None:
+            cfg["execution"] = execution
+        return cfg
+
+    def test_runtime_writes_effective_defaults(self, _feed_registered, tmp_path):
+        from btf.runtime import BTFRuntime
+
+        store = LocalRunStore(tmp_path)
+        rt = BTFRuntime().load_config(self._cfg()).build()
+        assert rt.cash_shrink is True
+        run_id = rt.run(store=store).run_id
+        mf = json.loads((store.run_dir(run_id) / "manifest.json").read_text(encoding="utf-8"))
+        assert mf["analysis"] == {"annualization_factor": 252, "risk_free_rate": 0.0}
+        assert mf["delisted_settlement"] == "carry"
+        assert mf["config_effective"]["analysis"] == mf["analysis"]
+        assert mf["config_effective"]["run"]["delisted_settlement"] == "carry"
+        assert mf["config_effective"]["execution"]["cash_shrink"] is True
+
+    def test_cash_shrink_false_recorded_and_changes_hash(self, _feed_registered):
+        from btf.runtime import BTFRuntime
+
+        rt_t = BTFRuntime().load_config(self._cfg()).build()
+        rt_f = BTFRuntime().load_config(self._cfg({"cash_shrink": False})).build()
+        assert rt_t.cash_shrink is True and rt_f.cash_shrink is False
+        assert rt_t.config["execution"]["cash_shrink"] is True
+        assert rt_f.config["execution"]["cash_shrink"] is False
+        h_true = RunManifest.skeleton(rt_t.config).config_hash
+        h_false = RunManifest.skeleton(rt_f.config).config_hash
+        assert h_true != h_false  # 开关生效值进入 config_hash（03 §五.2 明列）

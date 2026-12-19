@@ -45,6 +45,7 @@ include = ["btf*", "examples*"]
 [tool.setuptools.package-data]
 btf = [
     "schemas/*.json",
+    "config/*.json",
     "btf_datasets/*/*.json",
     "btf_datasets/*/*/*.json",
 ]

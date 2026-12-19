@@ -58,7 +58,15 @@ def _config(rules: list[dict]) -> dict:
         # 归因），默认 VPP=0.05 会先按成交量缩量、改变风控侧可见数量
         # （实测：`weight=1.2` 的"现金不足拒单"变为"按受限量成交 50,000 股"）
         # ⇒ 显式关闭 VPP，保持风控用例语义独立（改入参、不改断言数值）。
-        "execution": {"handler_params": {"volume_participation": None}},
+        # REQ-20261218-02 B4（03 裁定）：runtime 新默认 `execution.cash_shrink=true`
+        # 会在执行时点把本用例的「T+1 现金不足整单拒」改为缩量成交（weight=1.2：
+        # CashCheckRule 先 REDUCE_TO 99900 股，T+1 开盘滑点后需 1,009,999 元 > 1,000,000
+        # → 旧行为拒单 / 新行为缩量 98800 股成交）；同 VPP 先例显式固定旧行为，
+        # 保持风控用例断言（`result.fills == []`）与语义独立。
+        "execution": {
+            "handler_params": {"volume_participation": None},
+            "cash_shrink": False,
+        },
         "risk": {"rules": rules},  # 真实链（无 allow_empty_chain）
     }
 

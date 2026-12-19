@@ -1,0 +1,400 @@
+{
+  "schema_version": "thresholds.v1",
+  "file_version": 1,
+  "effective_from": "2026-12-18",
+  "rules": [
+    {
+      "id": "L2_findings_p1",
+      "layer": "L2",
+      "metric": "n_findings",
+      "comparator": "gt",
+      "threshold": 0,
+      "severity": "P1",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "数据质量 findings 数超过 0 即告警（P1）",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L4_reject_rate_p1",
+      "layer": "L4",
+      "metric": "reject_rate",
+      "comparator": "gt",
+      "threshold": 0.05,
+      "severity": "P1",
+      "action": "THROTTLE",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "拒单率超过 5% 触发节流评估",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.05,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L4_reject_rate_p0",
+      "layer": "L4",
+      "metric": "reject_rate",
+      "comparator": "gt",
+      "threshold": 0.1,
+      "severity": "P0",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "拒单率超过 10% 触发 P0 告警",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.1,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L4_fill_rate_p2",
+      "layer": "L4",
+      "metric": "fill_rate",
+      "comparator": "lt",
+      "threshold": 0.8,
+      "severity": "P2",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "成交率低于 80% 提示执行质量下降",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.8,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L5_single_weight_p1",
+      "layer": "L5",
+      "metric": "max_single_weight",
+      "comparator": "gt",
+      "threshold": 0.2,
+      "severity": "P1",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "单标的权重独立硬上限 20%（不读策略 max_weight；与策略阈值取更严）",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.2,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ],
+      "independent_hard_limit": true
+    },
+    {
+      "id": "L5_gross_p1",
+      "layer": "L5",
+      "metric": "max_gross_exposure",
+      "comparator": "gt",
+      "threshold": 1.05,
+      "severity": "P1",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "总敞口/总杠杆超过 1.05 告警",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 1.05,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_daily_loss_p1",
+      "layer": "L6",
+      "metric": "min_daily_return",
+      "comparator": "lt",
+      "threshold": -0.03,
+      "severity": "P1",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "单日亏损超过 3% 告警",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": -0.03,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_daily_loss_p0",
+      "layer": "L6",
+      "metric": "min_daily_return",
+      "comparator": "lt",
+      "threshold": -0.05,
+      "severity": "P0",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "单日亏损超过 5% 触发 P0 告警",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": -0.05,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_drawdown_soft",
+      "layer": "L6",
+      "metric": "max_drawdown",
+      "comparator": "lt",
+      "threshold": -0.08,
+      "severity": "P1",
+      "action": "SOFT_HALT",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "最大回撤超过 8% 软熔断模拟",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": -0.08,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_drawdown_hard",
+      "layer": "L6",
+      "metric": "max_drawdown",
+      "comparator": "lt",
+      "threshold": -0.15,
+      "severity": "P0",
+      "action": "HARD_HALT",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "最大回撤超过 15% 硬熔断模拟",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": -0.15,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_rolling_sharpe_neg_ratio_p2",
+      "layer": "L6",
+      "metric": "rolling_252_sharpe_negative_ratio",
+      "comparator": "gt",
+      "threshold": 0.3,
+      "severity": "P2",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "滚动 252 日 Sharpe 为负窗口占比超过 30%",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.3,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_total_cost_high",
+      "layer": "L6",
+      "metric": "total_cost_ratio",
+      "comparator": "gt",
+      "threshold": 0.05,
+      "severity": "P2",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "总成本（显性费用+价内滑点）/平均 NAV 超过 5%",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.05,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_psr_low",
+      "layer": "L6",
+      "metric": "psr_zero",
+      "comparator": "lt",
+      "threshold": 0.95,
+      "severity": "P2",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "PSR(0) 低于 0.95",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.95,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    },
+    {
+      "id": "L6_dsr_low",
+      "layer": "L6",
+      "metric": "dsr_n5",
+      "comparator": "lt",
+      "threshold": 0.95,
+      "severity": "P2",
+      "action": "ALERT_ONLY",
+      "enabled": true,
+      "owner": "风控负责人",
+      "who": "总控路线图 03 v1",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-18",
+      "expiry": null,
+      "version": 1,
+      "data_gaps": null,
+      "why": "DSR(N=5) 低于 0.95",
+      "change_log": [
+        {
+          "at": "2026-12-18",
+          "by": "研究/总控",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": 0.95,
+          "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        }
+      ]
+    }
+  ]
+}
