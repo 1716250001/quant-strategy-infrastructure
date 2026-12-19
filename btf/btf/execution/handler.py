@@ -47,7 +47,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from btf.domain.contracts import CONTRACT_VERSION
-from btf.domain.market import LIMIT_PRICE_TOL, Bar, TradingState
+from btf.domain.market import LIMIT_PRICE_TOL, Bar, TradingState, valid_limit_price
 from btf.domain.orders import (
     Fill,
     Order,
@@ -306,12 +306,19 @@ class NextOpenHandler:
         if bar is None or state is None or state.is_suspended or state.is_delisted:
             return Rejection(RejectCode.SUSPENDED, "停牌/退市或当日无行情")
 
-        # ②③ 涨跌停（开盘价口径；状态面板缺失时不误拒——数据缺失≠可成交）
-        if order.side is OrderSide.BUY and state.limit_up_price is not None:
-            if bar.open >= state.limit_up_price * (1 - LIMIT_PRICE_TOL):
+        # ②③ 涨跌停（开盘价口径；状态面板缺失/限价非正无效时不误拒——数据缺失≠可成交）
+        # D2-NF2：`valid_limit_price` 要求有限且 >0；0/负值不再触发 LIMIT_UP/LIMIT_DOWN 误拒。
+        limit_up = state.limit_up_price
+        if order.side is OrderSide.BUY and limit_up is not None and valid_limit_price(limit_up):
+            if bar.open >= limit_up * (1 - LIMIT_PRICE_TOL):
                 return Rejection(RejectCode.LIMIT_UP, "开盘涨停，买入拒单")
-        if order.side is OrderSide.SELL and state.limit_down_price is not None:
-            if bar.open <= state.limit_down_price * (1 + LIMIT_PRICE_TOL):
+        limit_down = state.limit_down_price
+        if (
+            order.side is OrderSide.SELL
+            and limit_down is not None
+            and valid_limit_price(limit_down)
+        ):
+            if bar.open <= limit_down * (1 + LIMIT_PRICE_TOL):
                 return Rejection(RejectCode.LIMIT_DOWN, "开盘跌停，卖出拒单")
 
         # ④ 整手（买入建仓强制；卖出允许零股一次性了结）

@@ -17,12 +17,15 @@
     align_mdcore.py / align_v77.py          口径对齐抽检
     run_qidian_rerun.py / run_v77_robustness.py  批次复跑脚本（有对应测试锚定）
     check_data_assertions.py  独立数据质量门禁（REQ-20261218-02 D3/B2；不进 bt check/不改 selfcheck）：
-                              9 项断言（#13/#14/#15/#16/#18/#2/#10/#5/#9）+ 3 类 15m 告警
+                              10 项断言（#13/#14/#15/#16/#18/#19/#2/#10/#5/#9）+ 3 类 15m 告警
                               （alert_dup >1‰ / alert_quiet 15m 等价语义 / alert_monotonic）+
                               --self-test；退出码 0 无 FAIL / 1 有 FAIL / 2 用法或配置错；
                               --out/--json 同构 data_assertions.v1 确定性输出；四元组白名单
                               data_assertions_whitelist.json（{file,rule,reason,review_by}；
-                              缺项 rc=2；review_by < as_of → 过期 FAIL 不豁免）；只读数据根
+                              缺项 rc=2；review_by < as_of → 过期 FAIL 不豁免）；#19 例外登记
+                              data_assertions_exceptions.json（REQ-20261218-01 D2-NF5；
+                              stock_basic 退市一致性：D⇒delist_date 非空、错位须命中例外；
+                              必填缺失 rc=2；过期 FAIL；未使用仅记 stale）；只读数据根
     s6_monitor.py             S6 Phase1 监控重放（REQ-20261218-02 D2/B6-2）：只读 btf run
                               产物生成 monitor.v1（阈值全部来自包内 `thresholds.v1.json`；
                               独立硬上限 `L5_single_weight_p1` 与策略 max_weight 取更严双显示；

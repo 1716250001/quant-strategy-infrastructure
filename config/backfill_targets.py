@@ -244,7 +244,8 @@ BACKFILL_TARGETS = OrderedDict(
                 "date_col": "ann_date",
                 "max_rows": 0,
                 "tier": "A",
-                "subset": ["ts_code", "ann_date", "end_date"],
+                # REQ-20261218-01 D1a-G3：含 update_flag ⇒ 同 (ts_code,ann_date,end_date) 的修订行两行并存
+                "subset": ["ts_code", "ann_date", "end_date", "update_flag"],
                 "audit_no_stale": True,  # 事件表：公告并非每个交易日都有，空日≠缺日（§320 F3）
                 "note": "业绩预告（涛涛战法业绩雷规避）；"
                 "⚠ 参数名是 **ann_date**（非 trade_date），同 fund_div；"
@@ -569,6 +570,8 @@ BACKFILL_TARGETS = OrderedDict(
                 "codes": "stock_all",
                 "max_rows": 5000,
                 "tier": "B",
+                # REQ-20261218-01 D1a-G3：显式 subset 含 update_flag（同 forecast；不再回落 "*" 全列判重）
+                "subset": ["ts_code", "ann_date", "end_date", "update_flag"],
                 "note": "业绩雷规避(披露早于正式财报); ⚠end_date参数不可靠"
                 "(实测返2000行且混入20241231/20250331等其他报告期), 故按标的拉",
             },

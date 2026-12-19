@@ -2,7 +2,8 @@
 """交易日状态面板合成（PoC-1 任务 1.6；04 §8.2.3 / 评审 H1 立项的核心增量层）。
 
 五表合成 per (symbol, date) 的 TradingState：
-    stk_limit   → limit_up_price / limit_down_price（股票）
+    stk_limit   → limit_up_price / limit_down_price（股票；非正/非有限值无效
+                  置 None 并计数告警——D2-NF2 统一口径 `valid_limit_price`）
     etf_limit   → 同上（**ETF，V3-2；起点 2019-06-26**，E3；更早由 BoardRule
                   按 pre_close ±10% 计算回退并登记 `fallback_limit_dates` 披露）
     suspend_d   → is_suspended（口径：**仅 `suspend_type=S` 且 `suspend_timing`
@@ -62,12 +63,20 @@ def _ymd_to_date(s: str | None) -> _date | None:
 class StateSynthesizer:
     """按 (symbol, date) 合成 TradingState（懒加载 + 年度缓存）。"""
 
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, strict_limits: bool = False):
         self.root = Path(root) if root else MARKET_DATA_DIR
         # EX-4 完全体（19 号 §49）：取数**只经 core**（原 7 处直呼 `pq.read_table`）
         from btf.data.core import YearTableStore
 
         self._store = YearTableStore(self.root)
+        # ── D2-NF2：非正限价（stk_limit up/down ≤0 或非有限）统一无效化 ──
+        #: 默认 warn（置 None + 计数/样本披露）；True 时遇非正限价 fail-loud 抛 ValueError
+        self.strict_limits = bool(strict_limits)
+        #: 非正限价**行**计数（同一行只计一次——按年表装载时统计，缓存命中不重复计）
+        self.limit_nonpositive_count = 0
+        #: 非正限价样本（≤3；按 (trade_date, ts_code) 排序确定性取前 3）
+        self.limit_nonpositive_samples: list[str] = []
+        self._limit_nonpositive_years: set[int] = set()
         # (year, wanted|None) → limit 行缓存；年 Table 单独缓存（read 一次）
         self._limit_cache: dict[
             tuple[int, frozenset[str] | None],
@@ -166,12 +175,68 @@ class StateSynthesizer:
         """stk_limit 年表（一次读取，B2 第四刀；年度缓存有上限）。
 
         EX-4：经 `core.read_file`（缺失 → None，语义与原 `path.is_file()` 守卫一致）。
+        D2-NF2：装载即对非正/非有限限价行**置 None 无效化**（`_sanitize_limit_table`），
+        `_limits`/`_limit_day` 两条路径同源，不把 0/负值送入比较。
         """
         if year not in self._limit_tables:
-            self._limit_tables[year] = self._store.read_file(
+            raw = self._store.read_file(
                 "stk_limit", year=year, columns=["ts_code", "trade_date", "up_limit", "down_limit"]
             )
+            self._limit_tables[year] = self._sanitize_limit_table(year, raw)
         return self._limit_tables[year]
+
+    def _sanitize_limit_table(self, year: int, t: object | None):
+        """非正/非有限限价无效化 + 计数/样本披露（D2-NF2；只做一次/年）。
+
+        判定口径与 `btf.domain.market.valid_limit_price` 一致：有限且 >0 有效；
+        `≤0`/NaN/±inf 置 None；**同一行**（up/down 任一侧无效）只计一次。
+        `strict_limits=True` 时遇非正限价抛 `ValueError`（fail-loud）。
+        """
+        if t is None or not getattr(t, "num_rows", 0):
+            return t
+        import pyarrow as pa
+        import pyarrow.compute as pc
+
+        def _bad_mask(col):
+            f = pc.cast(col, pa.float64())
+            finite = pc.fill_null(pc.is_finite(f), False)
+            positive = pc.fill_null(pc.greater(f, pa.scalar(0.0)), False)
+            valid = pc.and_(pc.and_(pc.is_valid(col), finite), positive)
+            # 非空但非（有限且 >0）→ 非正/非有限（null 不在此列——缺值语义不变）
+            return pc.and_(pc.is_valid(col), pc.invert(valid))
+
+        up_col, dn_col = t.column("up_limit"), t.column("down_limit")
+        bad_up, bad_dn = _bad_mask(up_col), _bad_mask(dn_col)
+        bad_row = pc.or_(bad_up, bad_dn)
+        n_bad = int(pc.sum(pc.cast(bad_row, pa.int64())).as_py() or 0)
+        if not n_bad:
+            return t
+        hit = t.filter(bad_row)
+        rows = sorted(
+            zip(
+                hit.column("trade_date").to_pylist(),
+                hit.column("ts_code").to_pylist(),
+                hit.column("up_limit").to_pylist(),
+                hit.column("down_limit").to_pylist(),
+                strict=True,
+            )
+        )
+        first = f"{rows[0][1]}@{rows[0][0]} up={rows[0][2]} down={rows[0][3]}"
+        if self.strict_limits:
+            raise ValueError(
+                f"stk_limit 非正/无效限价 {n_bad} 行（year={year}，strict_limits=True）：样例 {first}"
+            )
+        if year not in self._limit_nonpositive_years:
+            self._limit_nonpositive_years.add(year)
+            self.limit_nonpositive_count += n_bad
+            for day, code, hi, lo in rows:
+                if len(self.limit_nonpositive_samples) >= 3:
+                    break
+                self.limit_nonpositive_samples.append(f"{code}@{day} up={hi} down={lo}")
+        up_new = pc.if_else(bad_up, pa.scalar(None, type=up_col.type), up_col)
+        dn_new = pc.if_else(bad_dn, pa.scalar(None, type=dn_col.type), dn_col)
+        t = t.set_column(t.schema.get_field_index("up_limit"), "up_limit", up_new)
+        return t.set_column(t.schema.get_field_index("down_limit"), "down_limit", dn_new)
 
     # ── stk_limit：(year, wanted) → {(code, ymd): (up, down)} ──
     def _limits(
@@ -647,6 +712,13 @@ class StateSynthesizer:
                 f"股票涨跌停缺失（stk_limit 起点 {_STK_LIMIT_START} 之前）："
                 f"{len(days)} 个交易日（{days[0]}–{days[-1]}）——"
                 "涨跌停约束失效，成交偏乐观（19 号 P1-11/P2-9）"
+            )
+        if self.limit_nonpositive_count:
+            sample = "、".join(self.limit_nonpositive_samples)
+            notes.append(
+                "非正/无效涨跌停价（stk_limit up_limit/down_limit ≤0 或非有限）："
+                f"{self.limit_nonpositive_count} 行已置无效(None)（样例：{sample}；"
+                "D2-NF2 统一过滤）"
             )
         return tuple(notes)
 

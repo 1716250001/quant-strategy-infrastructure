@@ -2,7 +2,7 @@
 """L1 单测：独立数据质量门禁断言（REQ-20261218-02 D3 / B2；工具 `tools/check_data_assertions.py`）。
 
 覆盖 03 §14.3 / §14.4：
-    - 9 项断言逐项正/负向（#13/#14/#15/#16/#18 必齐备 + #2/#10/#5/#9）；
+    - 10 项断言逐项正/负向（#13/#14/#15/#16/#18/#19 必齐备 + #2/#10/#5/#9）；
     - 工具级：退出码 0/1/2、`--out` 两次运行逐字节一致、`--only` 子集、
       `known_gaps` sha 前后一致、缺 `--run` 时 #5/#9=UNKNOWN（非 PASS）。
 只使用 `tmp_path` 合成 fixture，不依赖真实库 / 真实 15m。
@@ -775,3 +775,184 @@ class TestToolCLI:
         after = TOOL._sha256_file(TOOL._KNOWN_GAPS_PATH)
         assert before == after
         assert res["evidence"]["sha256_before"] == res["evidence"]["sha256_after"]
+
+
+# ═════════════════════════════════════════════════════════════
+# #19 stock_basic 退市一致性（REQ-20261218-01 D2-NF5）
+# ═════════════════════════════════════════════════════════════
+_STOCK_BASIC_SCHEMA = pa.schema(
+    [
+        ("ts_code", pa.string()),
+        ("list_status", pa.string()),
+        ("delist_date", pa.string()),
+    ]
+)
+
+
+def _write_stock_basic(market: Path, rows: list[dict]) -> None:
+    _write_parquet(market / "metadata" / "stock_basic.parquet", rows, schema=_STOCK_BASIC_SCHEMA)
+
+
+def _write_exceptions(path: Path, entries: list[dict]) -> Path:
+    path.write_text(
+        json.dumps(
+            {"schema_version": TOOL._EXCEPTIONS_SCHEMA_VERSION, "entries": entries},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+_EXC_VALID = {
+    "id": "NF5-688496-20261219",
+    "table": "stock_basic",
+    "rule": "#19",
+    "ts_code": "688496.SH",
+    "reason": "合成注入测试",
+    "review_by": "20270331",
+}
+
+
+class TestCheck19StockBasicDelistConsistency:
+    def test_assertion_id_registered(self):
+        assert "19" in TOOL.ASSERTION_IDS
+        assert TOOL._META["19"][1].startswith("stock_basic")
+
+    def test_real_db_pass_with_registered_exception(self):
+        market = TOOL.default_data_root() / "market_data"
+        if not (market / "metadata" / "stock_basic.parquet").is_file():
+            pytest.skip("真实主库不可用")
+        res = TOOL.check_19(market, "20261219")
+        assert res["status"] == "PASS", res["reason"]
+        ev = res["evidence"]
+        assert ev["rows"] >= 5000
+        assert ev["n_unregistered"] == 0
+        assert ev["n_allowed"] in (0, 1)
+        assert ev["list_status_counts"].get("D", 0) > 0
+
+    def test_tmp_injected_mismatch_fails(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_stock_basic(
+            market,
+            [
+                {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+                {"ts_code": "688496.SH", "list_status": "L", "delist_date": "20261211"},
+            ],
+        )
+        res = TOOL.check_19(market, "20261219", exceptions_path=tmp_path / "none.json")
+        assert res["status"] == "FAIL"
+        assert res["evidence"]["n_unregistered"] == 1
+        assert res["evidence"]["samples"][0]["ts_code"] == "688496.SH"
+        assert res["evidence"]["samples"][0]["kind"] == "delist_date_not_D"
+
+    def test_tmp_exception_hit_passes(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_stock_basic(
+            market,
+            [
+                {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+                {"ts_code": "688496.SH", "list_status": "L", "delist_date": "20261211"},
+            ],
+        )
+        exc = _write_exceptions(tmp_path / "exc.json", [_EXC_VALID])
+        res = TOOL.check_19(market, "20261219", exceptions_path=exc)
+        assert res["status"] == "PASS", res["reason"]
+        assert res["evidence"]["n_allowed"] == 1
+        assert res["evidence"]["used_exceptions"] == ["NF5-688496-20261219"]
+
+    def test_tmp_expired_exception_fails(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_stock_basic(
+            market,
+            [
+                {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+                {"ts_code": "688496.SH", "list_status": "L", "delist_date": "20261211"},
+            ],
+        )
+        expired = dict(_EXC_VALID, review_by="20260101")
+        exc = _write_exceptions(tmp_path / "exc_exp.json", [expired])
+        res = TOOL.check_19(market, "20261219", exceptions_path=exc)
+        assert res["status"] == "FAIL"
+        assert res["evidence"]["expired_exceptions"] == ["NF5-688496-20261219"]
+        assert res["evidence"]["n_unregistered"] == 1
+
+    def test_tmp_unused_exception_is_stale_note_not_fail(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_stock_basic(
+            market, [{"ts_code": "000001.SZ", "list_status": "L", "delist_date": None}]
+        )
+        exc = _write_exceptions(tmp_path / "exc.json", [_EXC_VALID])
+        res = TOOL.check_19(market, "20261219", exceptions_path=exc)
+        assert res["status"] == "PASS"
+        assert res["evidence"]["stale_exceptions"] == ["NF5-688496-20261219"]
+
+    def test_tmp_d_missing_delist_date_fails(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_stock_basic(
+            market,
+            [
+                {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+                {"ts_code": "600002.SH", "list_status": "D", "delist_date": None},
+            ],
+        )
+        res = TOOL.check_19(market, "20261219", exceptions_path=tmp_path / "none.json")
+        assert res["status"] == "FAIL"
+        assert res["evidence"]["samples"][0]["kind"] == "D_missing_delist_date"
+
+    def test_tmp_missing_table_unknown(self, tmp_path):
+        market = tmp_path / "market_data"
+        market.mkdir(parents=True)
+        res = TOOL.check_19(market, "20261219", exceptions_path=tmp_path / "none.json")
+        assert res["status"] == "UNKNOWN"
+
+    def test_tmp_missing_column_unknown(self, tmp_path):
+        market = tmp_path / "market_data"
+        _write_parquet(
+            market / "metadata" / "stock_basic.parquet",
+            [{"ts_code": "000001.SZ", "list_status": "L"}],
+        )
+        res = TOOL.check_19(market, "20261219", exceptions_path=tmp_path / "none.json")
+        assert res["status"] == "UNKNOWN"
+
+    def test_malformed_exception_file_rc2(self, tmp_path, monkeypatch):
+        data_root = _mk_market(tmp_path)
+        market = data_root / "market_data"
+        _write_stock_basic(
+            market, [{"ts_code": "000001.SZ", "list_status": "L", "delist_date": None}]
+        )
+        bad = tmp_path / "bad_exc.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "schema_version": TOOL._EXCEPTIONS_SCHEMA_VERSION,
+                    "entries": [
+                        {
+                            "id": "X",
+                            "table": "stock_basic",
+                            "rule": "#19",
+                            "ts_code": "000001.SZ",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(TOOL, "_EXCEPTIONS_PATH", bad)
+        rc = TOOL.main(["--data-root", str(data_root), "--as-of", "20261219", "--only", "19"])
+        assert rc == 2
+
+    def test_run_checks_orders_19_after_16(self, tmp_path):
+        data_root = _mk_market(tmp_path)
+        payload = TOOL.run_checks(data_root=data_root, as_of="20261219", only=["19", "16"])
+        assert [r["id"] for r in payload["results"]] == ["16", "19"]
+        assert payload["results"][1]["status"] == "UNKNOWN"
+
+    def test_self_test_19_cases_pass(self, capsys):
+        payload = TOOL.run_self_test_19()
+        assert payload["n_fail"] == 0 and payload["n_pass"] == payload["n_cases"] == 5
+        assert TOOL.main(["--self-test"]) == 0
+        out = capsys.readouterr().out
+        assert "self-test: 5/5 pass" in out
+        assert "self-test #19: 5/5 pass" in out

@@ -291,6 +291,17 @@ def _atomic_write_parquet(df, path, schema=None):
             pass
         raise
     _fsync_dir(os.path.dirname(os.path.abspath(path)))  # E-05: 目录项（POSIX）
+    # REQ-20261218-01 D1b-G1：stock_basic 元数据快照写盘成功后记 snapshot 事件（仅生产路径；
+    # 失败仅 WARN 不阻断写盘）
+    try:
+        from tools.db.ingest_ts import maybe_record_stock_basic_write
+
+        maybe_record_stock_basic_write(str(path), int(len(df)))
+    except Exception as _ing_exc:  # noqa: BLE001
+        print(
+            f"[WARN] ingest_registry stock_basic 记录失败（不阻断）：{type(_ing_exc).__name__}: {_ing_exc}",
+            file=sys.stderr,
+        )
 
 
 def _arrow_table_equal(a, b):
@@ -660,14 +671,23 @@ def upsert_by_year(df, dir_path, date_col="trade_date", subset=None, sort_by=Non
     if df is None or len(df) == 0:
         return {"partitions": 0, "rows": 0, "added": 0, "fail": 0}
 
-    ensure_dir(dir_path)
-
     # 无日期列 → **fail-closed 抛错**（不回退单文件；D-03：注释原写"回退单文件"
     # 与实现不符 —— 回退会在按年目录里生成单文件 ⇒ 布局被判成 mixed/single，
     # 下游读数静默降级。调用方须自带日期列，或用其它写入器显式落单文件）
     if date_col not in df.columns:
         raise KeyError(f"按年分区需要列 '{date_col}', 实际列: {list(df.columns)[:8]}")
 
+    # REQ-20261218-01 D1b-G4：full_download 的 financial4 生产写入（目录 basename=表名且位于
+    # MARKET_DATA_DIR 下）在归一化写盘前捕获原始响应；失败抛 RawSnapshotError（fail-closed，
+    # 此时尚未建目录/写任何分区，调用方计 save_fail 且不记断点）
+    _raw_cap = None
+    _tbl_name = os.path.basename(os.path.normpath(str(dir_path)))
+    if _tbl_name in ("income", "balancesheet", "cashflow", "fina_indicator"):
+        from fetch.raw_snapshot import financial_auto_capture
+
+        _raw_cap = financial_auto_capture(_tbl_name, df, str(dir_path))
+
+    ensure_dir(dir_path)
     work = df.copy()
     # ⛔ 2026-11-18（P0）：空日期必须 fail-loud，不得静默丢弃。
     #   实证因果链（cb_issue 125009.SZ）：ann_date=None → astype(str) 得 NaN
@@ -707,6 +727,23 @@ def upsert_by_year(df, dir_path, date_col="trade_date", subset=None, sort_by=Non
                     on_error(year, e)
                 else:
                     print(f"  [ERROR] 分区 {year}: {str(e)[:80]}")
+
+    # REQ-20261218-01 D1b-G1：full_download financial4 写盘成功（fail==0）后追加 registry 事件
+    if _raw_cap is not None and fail == 0:
+        try:
+            from tools.db.ingest_ts import record_ingest_df
+
+            record_ingest_df(
+                _tbl_name,
+                df,
+                "full_download",
+                batch_id=_raw_cap.get("batch_id"),
+            )
+        except Exception as _ing_exc:  # noqa: BLE001
+            print(
+                f"[WARN] ingest_registry {_tbl_name} 记录失败（不阻断）：{type(_ing_exc).__name__}: {_ing_exc}",
+                file=sys.stderr,
+            )
 
     return {"partitions": n_part, "rows": len(df), "added": added, "fail": fail}
 

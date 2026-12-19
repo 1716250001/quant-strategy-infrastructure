@@ -1,0 +1,13 @@
+{
+  "schema_version": "data_assertions_exceptions.v1",
+  "entries": [
+    {
+      "id": "NF5-688496-20261219",
+      "table": "stock_basic",
+      "rule": "#19",
+      "ts_code": "688496.SH",
+      "reason": "源端已D、本地list_status=L，待用户授权元数据修正（回执 REQ-20261218-01-NF5-source-check-20261219）",
+      "review_by": "20270331"
+    }
+  ]
+}

@@ -55,3 +55,19 @@ BALANCESHEET_DIR = os.path.join(MARKET_DATA_DIR, "balancesheet")  # 资产负债
 CASHFLOW_DIR = os.path.join(MARKET_DATA_DIR, "cashflow")  # 现金流量表
 # [ARCHIVED 2026-09-25 G1] 死配置：全库 grep（83 文件，含字符串/getattr 形态）+工作区/skills 交叉核实均无引用。原用途：财务三表目录（同上）。保留定义保行号稳定，勿新增引用。
 FINA_INDICATOR_DIR = os.path.join(MARKET_DATA_DIR, "fina_indicator")  # 财务指标
+
+# ============================================================
+# 1. 可追溯性伴随元数据（REQ-20261218-01 D1b-G1/G4；可环境变量覆盖）
+# ============================================================
+# G1：ingest_registry.jsonl（append-only；不新增 parquet 列）
+INGEST_REGISTRY_PATH = os.path.abspath(
+    os.environ.get("CHICHAO_INGEST_REGISTRY_PATH")
+    or os.path.join(META_DIR, "ingest_registry.jsonl")
+)
+# G4：raw_snapshots 根（YYYYMMDD/<table>/<batch_id>.jsonl.gz + manifest.jsonl）
+RAW_SNAPSHOTS_ROOT = os.path.abspath(
+    os.environ.get("CHICHAO_RAW_SNAPSHOTS_ROOT")
+    or os.path.join(DATA_ROOT, "raw_snapshots")
+)
+# G4 保留天数（30–90 可配；默认 60）
+RAW_SNAPSHOT_KEEP_DAYS = int(os.environ.get("CHICHAO_RAW_SNAPSHOT_KEEP_DAYS", "60"))

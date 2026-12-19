@@ -292,11 +292,14 @@ DB_AUDIT_PKEYS = {
     "suspend_d": ["trade_date", "ts_code", "suspend_type"],
     "fut_daily": ["trade_date", "ts_code"],
     "fut_mapping": ["trade_date", "ts_code"],
-    "disclosure_date": ["ts_code", "end_date"],
+    # REQ-20261218-01 D1a-G3：写入 subset="*"（全列判重，预约/实际行按 pre_date/actual_date 并存）
+    #   ⇒ 审计键同步为 None（全列判重口径），消除同码同报告期两行被当主键重复误报。
+    "disclosure_date": None,
     "index_weight": ["index_code", "con_code", "trade_date"],
     # --- backfill 新增(按标的/单文件) ---
     "dividend": ["ts_code", "end_date", "ann_date", "div_proc"],
-    "forecast": ["ts_code", "ann_date", "end_date"],
+    # REQ-20261218-01 D1a-G3：写入 subset 纳入 update_flag ⇒ 同公告日同报告期修订行不再被 keep="last" 覆盖
+    "forecast": ["ts_code", "ann_date", "end_date", "update_flag"],
     "index_dailybasic": ["ts_code", "trade_date"],
     "fund_adj": ["ts_code", "trade_date"],
     "fund_share": ["ts_code", "trade_date"],
@@ -349,7 +352,8 @@ DB_AUDIT_PKEYS = {
     "hibor": ["date"],
     "hk_tradecal": ["cal_date"],
     "stk_managers": ["ts_code", "ann_date", "name", "title"],
-    "express": ["ts_code", "ann_date", "end_date"],
+    # REQ-20261218-01 D1a-G3：写入 subset 对齐（含 update_flag；与 BACKFILL_TARGETS["express"]["subset"] 同键）
+    "express": ["ts_code", "ann_date", "end_date", "update_flag"],
     # R9a：**不改键** —— 同日多笔质押属合法多行（不同 holder_name/质押量）
     # D5（2026-11-21）：75,796 组同键、整行相同 0 ⇒ 上述「合法多行」判断成立，
     # 但已含 holder_name+pledge_amount 仍重复 ⇒ 无覆盖源端的自然键，改 None。
@@ -756,3 +760,17 @@ INDUSTRY_PIT_SW2014_OUT_MAX = "20211210"  # SW2014 历史段最晚 out_date 上�
 REVENUE_YOY_FACTOR_NAME = "revenue_yoy"
 REVENUE_YOY_FACTOR_VERSION_DEFAULT = "revenue_yoy.v1"
 REVENUE_YOY_SOURCE_FIELD = "revenue"
+
+# ============================================================
+# 7g. 非财务表使用边界（REQ-20261218-01 D2-NF1/NF4，2026-12-19）
+# ============================================================
+#: 仅当前快照（snapshot_only）表——禁止作历史行业/成员时间序列源。
+#: `index_member_all` 实测 5,211 行、out_date 全空（当前申万分类快照）；
+#: 历史行业 PIT 唯一源 = `index_member_hist` + `index_classify`（`btf.data.industry.
+#: IndustryLoader` / `common.reader.read_industry_pit`，CF6/CF2 对拍在案）。
+SNAPSHOT_ONLY_TABLES = ("index_member_all",)
+
+#: 弃用（deprecated）表——质量不合格，未清洗前不得用于研究/事件/回测。
+#: `share_float`：687 万行中 668 万「首发战略配售」、float_ratio 中位 0.0001、
+#: 最大 14,846%（S2 解禁事件已禁用）；读取路径禁止/拦截，清洗另立单；原补数配置保留不动。
+DEPRECATED_TABLES = ("share_float",)

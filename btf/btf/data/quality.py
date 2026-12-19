@@ -16,6 +16,8 @@
                           个股因子序列**单调不减**（复权链断裂）
     CC-5 量价互斥          ① 有行情行则 vol>0 且 amount>0（实测：2024 全市场
                           「非停牌日 vol=0」= **0 行**）；② 收盘价越出当日涨跌停价
+                          （D2-NF2：`up/down ≤0` 或非有限限价行剔除，不计入冲突、
+                          不计入 ok_rows，输出非阻断告警 finding `CC-5-NP`）
     CC-7 送转一致性        **P14（19 号 §172 C，只报不阻断）**：回看 5 年
                           `dividend`，`stk_div > 0` 且 `(code, ex_date)` 的
                           `adj_factor` 与前一交易日**相同** ⇒ 记 finding；
@@ -65,7 +67,9 @@ __all__ = [
 CHECK_IDS = ("CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-7")
 
 #: **不参与阻断**的规则（P14：缺陷在数据侧，阻断只会让人绕路；只报不改）
-NON_BLOCKING_RULES = frozenset({"CC-7"})
+#: D2-NF2：`CC-5-NP` 为非正限价剔除告警（数据源约定如北交所首日无涨跌幅），
+#: 不阻断——阻断型仍只认 CC-5 的收盘越界冲突 finding。
+NON_BLOCKING_RULES = frozenset({"CC-7", "CC-5-NP"})
 
 _RULE_NAMES = {
     "CC-1": "OHLC 内部一致性",
@@ -73,6 +77,7 @@ _RULE_NAMES = {
     "CC-3": "日历一致性",
     "CC-4": "复权因子一致性",
     "CC-5": "量价互斥",
+    "CC-5-NP": "非正涨跌停价剔除告警（不阻断）",
     "CC-7": "送转一致性（只报不阻断）",
 }
 
@@ -257,7 +262,11 @@ class RuleResult:
 
     @property
     def ok(self) -> bool:
-        return not self.findings
+        # 规则本身非阻断（CC-7）：沿用"有 finding 即 not ok"以在摘要标注（不阻断）；
+        # 阻断型规则（CC-5）容器内允许混入非阻断 finding（CC-5-NP）：仅非阻断 finding 时仍 ok。
+        if self.rule in NON_BLOCKING_RULES:
+            return not self.findings
+        return not any(f.rule not in NON_BLOCKING_RULES for f in self.findings)
 
     @property
     def n_findings(self) -> int:
@@ -310,14 +319,17 @@ class QualityReport:
 
     def summary_line(self) -> str:
         """单行摘要（日志/披露用；**不得恒空**——铁律新 16）。"""
-        states = "、".join(
-            (
-                f"{r.rule} 发现 {r.n_findings}（不阻断）"
-                if r.rule in NON_BLOCKING_RULES and not r.ok
-                else f"{r.rule} {'PASS' if r.ok else f'FAIL({r.n_findings})'}"
+
+        def _rule_state(r: RuleResult) -> str:
+            if r.rule in NON_BLOCKING_RULES and not r.ok:
+                return f"{r.rule} 发现 {r.n_findings}（不阻断）"
+            base = f"{r.rule} {'PASS' if r.ok else f'FAIL({r.n_findings})'}"
+            np_n = sum(
+                f.n_rows for f in r.findings if f.rule in NON_BLOCKING_RULES and f.rule != r.rule
             )
-            for r in self.rules
-        )
+            return f"{base}（含非阻断 {np_n} 行）" if np_n else base
+
+        states = "、".join(_rule_state(r) for r in self.rules)
         return (
             f"数据不变量校验：{'PASS' if self.ok else 'FAIL'}"
             f"（{self.start}–{self.end}，{self.symbols} 标的，"
@@ -932,7 +944,12 @@ def _check_cc5_zerovol(t: Any, table: str) -> RuleResult:
 def _check_cc5_limit(
     store, table: str, limit_table: str, start: str, end: str, symbols: set[str] | None
 ) -> RuleResult:
-    """收盘价须落在当日 [down_limit, up_limit] 内（Arrow join 向量化）。"""
+    """收盘价须落在当日 [down_limit, up_limit] 内（Arrow join 向量化）。
+
+    D2-NF2：`valid_limit_prices(up, dn)` 同口径——`up/down ≤0` 或非有限的行
+    剔除（不计入 `ok_rows` 亦不计入冲突），输出独立非阻断告警 finding `CC-5-NP`
+    （n=剔除行数，样本 ≤3）；正常全正限价样本的计数/行为不变。
+    """
     t = _table_slice(store, table, start, end, ("ts_code", "trade_date", "close"), symbols)
     lt = _table_slice(
         store, limit_table, start, end, ("ts_code", "trade_date", "up_limit", "down_limit"), symbols
@@ -944,19 +961,33 @@ def _check_cc5_limit(
     if not joined.num_rows:
         return RuleResult("CC-5", 0)
     up, dn = joined.column("up_limit"), joined.column("down_limit")
+    up_f, dn_f = pc.cast(up, pa.float64()), pc.cast(dn, pa.float64())
     close = joined.column("close")
-    ok_rows = pc.fill_null(
-        pc.and_(pc.and_(pc.is_valid(up), pc.is_valid(dn)), pc.is_valid(close)), False
+    close_f = pc.cast(close, pa.float64())
+
+    def _positive_finite(col, col_f):
+        finite = pc.fill_null(pc.is_finite(col_f), False)
+        positive = pc.fill_null(pc.greater(col_f, pa.scalar(0.0)), False)
+        return pc.and_(pc.and_(pc.is_valid(col), finite), positive)
+
+    up_pos = _positive_finite(up, up_f)
+    dn_pos = _positive_finite(dn, dn_f)
+    # 非正/非有限行：非空但非（有限且 >0）——Null 缺值不在此列（语义同旧：不参与判定）
+    np_mask = pc.or_(
+        pc.and_(pc.is_valid(up), pc.invert(up_pos)),
+        pc.and_(pc.is_valid(dn), pc.invert(dn_pos)),
     )
+    n_np = _count(np_mask)
+    ok_rows = pc.and_(pc.and_(up_pos, dn_pos), pc.is_valid(close))
     bad = pc.and_(
         ok_rows,
         pc.or_(
-            pc.greater(close, pc.multiply(up, pa.scalar(1.0 + _PCT_TOL))),
-            pc.less(close, pc.multiply(dn, pa.scalar(1.0 - _PCT_TOL))),
+            pc.greater(close_f, pc.multiply(up_f, pa.scalar(1.0 + _PCT_TOL))),
+            pc.less(close_f, pc.multiply(dn_f, pa.scalar(1.0 - _PCT_TOL))),
         ),
     )
     n = _count(bad)
-    findings = ()
+    findings: list[Finding] = []
     if n:
         hit = joined.filter(bad)
         samples = tuple(
@@ -970,12 +1001,33 @@ def _check_cc5_limit(
                 strict=False,
             )
         )
-        findings = (
+        findings.append(
             Finding(
                 "CC-5", limit_table, "收盘价越出当日涨跌停价（限价与行情冲突/复权错位）", n, samples
-            ),
+            )
         )
-    return RuleResult("CC-5", _count(ok_rows), findings)
+    if n_np:
+        hit_np = joined.filter(np_mask)
+        samples_np = tuple(
+            f"{c}@{d} up_limit={hi} down_limit={lo}"
+            for c, d, hi, lo in zip(
+                hit_np.column("ts_code").to_pylist()[:3],
+                hit_np.column("trade_date").to_pylist()[:3],
+                hit_np.column("up_limit").to_pylist()[:3],
+                hit_np.column("down_limit").to_pylist()[:3],
+                strict=False,
+            )
+        )
+        findings.append(
+            Finding(
+                "CC-5-NP",
+                limit_table,
+                "非正/非有限涨跌停价（≤0/NaN/±inf）行已剔除，不计入 CC-5 限价冲突判定（非阻断告警）",
+                n_np,
+                samples_np,
+            )
+        )
+    return RuleResult("CC-5", _count(ok_rows), tuple(findings))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -988,6 +1040,11 @@ def _full_day_suspensions(
 
     实测口径（2024）：S 全日 3368 / S 盘中 43 / R（复牌）321——**盘中停牌与
     复牌记录不构成"不可交易"**，只有 S+无 timing 才是全天停牌。
+
+    NF3 口径告警（REQ-20261218-01 D2，M0 2026-12-19 全表复算）：`suspend_d`
+    640,875 行中 `suspend_timing` 空 638,213（**99.58%**；S 且空 613,138 /
+    99.57%）——**仅 `suspend_type` S/R 可用，不得用 `timing` 做盘中判断**；
+    全日停牌口径恒为「S 且 timing 空」（与 `StateSynthesizer._suspensions` 同源）。
     """
     out: set[tuple[str, str]] = set()
     if symbols is not None and not symbols:

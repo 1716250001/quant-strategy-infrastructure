@@ -17,16 +17,16 @@
       最新交易日；仍缺 → rc=2）；写入输出 `as_of`。
     - `--run <run_dir>`：启用 run 作用域断言 #5（center=True 静态 AST）/#9（VPP 披露）；
       未提供 → 两项记 `UNKNOWN`（reason="no --run"，**不得静默 PASS**）。
-    - `--only`：逗号分隔 id 子集（断言 `2,5,9,10,13,14,15,16,18` 与
+    - `--only`：逗号分隔 id 子集（断言 `2,5,9,10,13,14,15,16,18,19` 与
       `alert_dup,alert_quiet,alert_monotonic`）；未知 id → rc=2。
-    - `--self-test`：仅跑合成注入（3 类告警正/负 + 干净样本 + 白名单过期），只写系统
-      临时目录、不触生产数据；rc=0 全过 / 1 失败。
+    - `--self-test`：仅跑合成注入（3 类告警正/负 + 干净样本 + 白名单过期 + #19 退市
+      一致性正/负），只写系统临时目录、不触生产数据；rc=0 全过 / 1 失败。
     - 退出码：**0 无 FAIL（可含 PASS/UNKNOWN/SKIP）/ 1 有 FAIL / 2 用法/配置/IO 错**。
     - `--out` 落确定性 JSON（键排序、无墙钟、无随机；同数据同参数逐字节一致）；
       `--json` stdout 输出同构 JSON。`results` 按固定 id 顺序稳定排序
-      （数值断言 2→5→9→10→13→14→15→16→18，随后 alert_dup/alert_monotonic/alert_quiet）。
+      （数值断言 2→5→9→10→13→14→15→16→18→19，随后 alert_dup/alert_monotonic/alert_quiet）。
 
-**断言矩阵（9 项）**
+**断言矩阵（10 项）**
     #13 未来视图变质：tmp 合成 PIT fixture（年分区 parquet：metadata/trade_cal +
         income/fina_indicator/index_dailybasic/daily_basic/moneyflow）注入区间后未来行，
         经 `FundamentalPitLoader` / `DailyBasicLoader` / `MoneyflowLoader` /
@@ -38,6 +38,10 @@
     #16 fina_indicator 修订/latest-only：校验 `config.tables.REVISION_POLICY["fina_indicator"]`
         为非空单版本声明且 `PIT_DEDUPE["fina_indicator"]["latest_by"]==[]`（REQ-01 未落
         修订 schema：不伪造修订版本）。
+    #19 stock_basic 退市一致性（REQ-20261218-01 D2-NF5）：`list_status='D' ⇒ delist_date
+        非空`；`delist_date 非空 ∧ list_status!='D'` 须命中登记例外（`btf/tools/
+        data_assertions_exceptions.json`；必填/四元缺失 → rc=2；`review_by < as_of` →
+        过期 FAIL 不豁免；未使用例外记 stale_exception 注记不 FAIL）；缺表/缺列 → UNKNOWN。
     #18 known_gaps 注册表：只读解析 `代码/tools/db/data/known_gaps.json`（重复键/坏结构/
         非法桶/缺必填结构 → FAIL；`_comment*`/`_audit`/`market_e_count`/`fund_basic_status_nan`
         豁免）；前后 sha256 一致（不改写）。
@@ -97,14 +101,16 @@ for _p in (str(_BTF_ROOT), str(_CODE_ROOT)):
 
 _SCHEMA_VERSION = "data_assertions.v1"
 _WHITELIST_SCHEMA_VERSION = "data_assertions_whitelist.v1"
+_EXCEPTIONS_SCHEMA_VERSION = "data_assertions_exceptions.v1"
 _WHITELIST_PATH = _TOOLS_DIR / "data_assertions_whitelist.json"
+_EXCEPTIONS_PATH = _TOOLS_DIR / "data_assertions_exceptions.json"
 _KNOWN_GAPS_PATH = _CODE_ROOT / "tools" / "db" / "data" / "known_gaps.json"
 
 PASS, FAIL, UNKNOWN, SKIP = "PASS", "FAIL", "UNKNOWN", "SKIP"
 _KNOWN_STATUSES = {PASS, FAIL, UNKNOWN, SKIP}
 
 #: 断言固定顺序（results 稳定排序：数值 id 升序 → 告警 id 字典序）
-ASSERTION_IDS = ("2", "5", "9", "10", "13", "14", "15", "16", "18")
+ASSERTION_IDS = ("2", "5", "9", "10", "13", "14", "15", "16", "18", "19")
 ALERT_IDS = ("alert_dup", "alert_monotonic", "alert_quiet")
 ALL_IDS = ASSERTION_IDS + ALERT_IDS
 
@@ -114,6 +120,7 @@ _META: dict[str, tuple[str, str]] = {
     "15": ("L2", "财务表 ann_date >= end_date（登记例外放行）"),
     "16": ("L2", "fina_indicator 修订/latest-only 声明一致"),
     "18": ("L1", "known_gaps 注册表结构断言（只读 sha 一致）"),
+    "19": ("L1", "stock_basic 退市一致性（D⇒delist_date 非空；错位登记例外放行）"),
     "2": ("L2", "组合内退市/并购/借壳计数（namechange 对账）"),
     "10": ("L2", "日历交集（daily/daily_basic ⊆ trade_cal）＋ UTC 口径"),
     "5": ("L3", "center=True 必须失败（策略源 AST 静态扫描）"),
@@ -766,6 +773,201 @@ def check_16(*, table_cfg: Any = None) -> dict[str, Any]:
         evidence,
         "REVISION_POLICY 声明与 PIT_DEDUPE(fina latest_by=[]) 一致（单版本存量）",
     )
+
+
+# ═════════════════════════════════════════════════════════════
+# #19 stock_basic 退市一致性（REQ-20261218-01 D2-NF5）
+# ═════════════════════════════════════════════════════════════
+_EXCEPTION_REQUIRED_KEYS = ("id", "table", "rule", "ts_code", "reason", "review_by")
+
+
+def _normalize_rule_id(raw: Any) -> str:
+    return str(raw or "").strip().lstrip("#")
+
+
+def _load_assertion_exceptions(as_of: str, *, path: Path | None = None) -> dict[str, Any]:
+    """读取 `data_assertions_exceptions.json`（#19 例外登记，只读）。
+
+    - 文件缺失 → 视为无例外（entries=[]，不加 rc=2）；
+    - 结构错/必填缺失/重复 id/review_by 非法 → AssertionConfigError（CLI rc=2）；
+    - `review_by < as_of` → expired（过期不豁免，check_19 直接 FAIL）。
+    """
+    target = Path(path) if path is not None else _EXCEPTIONS_PATH
+    if not target.is_file():
+        return {"entries": [], "effective": [], "expired": [], "path": str(target)}
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AssertionConfigError(f"例外登记不可读：{target}（{exc}）") from None
+    if not isinstance(payload, dict):
+        raise AssertionConfigError(f"例外登记顶层须为对象：{target}")
+    if payload.get("schema_version") != _EXCEPTIONS_SCHEMA_VERSION:
+        raise AssertionConfigError(
+            f"例外登记 schema_version 须为 {_EXCEPTIONS_SCHEMA_VERSION!r}，"
+            f"得 {payload.get('schema_version')!r}"
+        )
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        raise AssertionConfigError("例外登记 entries 须为列表")
+    seen_ids: set[str] = set()
+    effective: list[dict[str, str]] = []
+    expired: list[dict[str, str]] = []
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise AssertionConfigError(f"例外登记 entries[{idx}] 非对象")
+        missing = [k for k in _EXCEPTION_REQUIRED_KEYS if not str(entry.get(k) or "").strip()]
+        if missing:
+            raise AssertionConfigError(f"例外登记 entries[{idx}] 缺必填字段 {missing}")
+        eid = str(entry["id"]).strip()
+        if eid in seen_ids:
+            raise AssertionConfigError(f"例外登记重复 id：{eid}")
+        seen_ids.add(eid)
+        try:
+            review_by = _normalize_as_of_ymd(entry["review_by"])
+        except AssertionConfigError:
+            raise AssertionConfigError(
+                f"例外登记 {eid} review_by 须为 YYYYMMDD，得 {entry['review_by']!r}"
+            ) from None
+        normalized = {
+            "id": eid,
+            "table": str(entry["table"]).strip(),
+            "rule": _normalize_rule_id(entry["rule"]),
+            "ts_code": str(entry["ts_code"]).strip(),
+            "reason": str(entry["reason"]).strip(),
+            "review_by": review_by,
+        }
+        (effective if review_by >= as_of else expired).append(normalized)
+    return {
+        "entries": effective + expired,
+        "effective": effective,
+        "expired": expired,
+        "path": str(target),
+    }
+
+
+def check_19(
+    market_dir: Path,
+    as_of: str,
+    *,
+    exceptions_path: Path | None = None,
+) -> dict[str, Any]:
+    """#19 stock_basic 退市状态一致性（D2-NF5）。
+
+    规则：
+      ① `list_status == 'D'` ⇒ `delist_date` 非空（违例无豁免）；
+      ② `delist_date` 非空 ∧ `list_status != 'D'` 须命中登记例外，否则 FAIL。
+    缺表/缺列/不可读 → UNKNOWN；例外文件结构错 → AssertionConfigError（rc=2）。
+    """
+    exc = _load_assertion_exceptions(as_of, path=exceptions_path)
+    path = market_dir / "metadata" / "stock_basic.parquet"
+    base_ev: dict[str, Any] = {
+        "table": "stock_basic",
+        "path": "metadata/stock_basic.parquet",
+        "as_of": as_of,
+        "exception_file": exc["path"],
+        "expired_exceptions": [e["id"] for e in exc["expired"]],
+    }
+    if not path.is_file():
+        return _result(
+            "19",
+            UNKNOWN,
+            {**base_ev, "missing": "stock_basic.parquet"},
+            "缺 metadata/stock_basic.parquet",
+        )
+    try:
+        schema_names = pq.ParquetFile(path).schema_arrow.names
+    except Exception as exc_read:
+        return _result(
+            "19",
+            UNKNOWN,
+            {**base_ev, "error": f"{type(exc_read).__name__}: {exc_read}"},
+            "stock_basic.parquet 不可读",
+        )
+    need = ("ts_code", "list_status", "delist_date")
+    miss = [c for c in need if c not in schema_names]
+    if miss:
+        return _result(
+            "19", UNKNOWN, {**base_ev, "missing_columns": miss}, f"stock_basic 缺列 {miss}"
+        )
+    t = pq.read_table(path, columns=list(need))
+    codes = t.column("ts_code").to_pylist()
+    statuses = t.column("list_status").to_pylist()
+    delists = t.column("delist_date").to_pylist()
+    status_counts: dict[str, int] = {}
+    n_delist_nonnull = 0
+    n_violations = 0
+    n_allowed = 0
+    n_unregistered = 0
+    used: set[str] = set()
+    samples: list[dict[str, str]] = []
+    for code_raw, status_raw, delist_raw in zip(codes, statuses, delists, strict=True):
+        code = str(code_raw or "").strip()
+        status = str(status_raw or "").strip()
+        delist = str(delist_raw or "").strip()
+        key = status or "<null>"
+        status_counts[key] = status_counts.get(key, 0) + 1
+        if delist:
+            n_delist_nonnull += 1
+        kind = ""
+        if status == "D" and not delist:
+            kind = "D_missing_delist_date"
+        elif delist and status != "D":
+            kind = "delist_date_not_D"
+        if not kind:
+            continue
+        n_violations += 1
+        hit = next(
+            (
+                e
+                for e in exc["effective"]
+                if e["table"] == "stock_basic" and e["rule"] == "19" and e["ts_code"] == code
+            ),
+            None,
+        )
+        if hit is not None and kind == "delist_date_not_D":
+            n_allowed += 1
+            used.add(hit["id"])
+        else:
+            n_unregistered += 1
+            if len(samples) < 3:
+                samples.append(
+                    {
+                        "ts_code": code,
+                        "list_status": status,
+                        "delist_date": delist,
+                        "kind": kind,
+                    }
+                )
+    evidence = {
+        **base_ev,
+        "sha256": _sha256_file(path),
+        "rows": len(codes),
+        "list_status_counts": dict(sorted(status_counts.items())),
+        "n_delist_nonnull": n_delist_nonnull,
+        "n_violations": n_violations,
+        "n_allowed": n_allowed,
+        "n_unregistered": n_unregistered,
+        "n_exception_effective": len(exc["effective"]),
+        "used_exceptions": sorted(used),
+        "stale_exceptions": [e["id"] for e in exc["effective"] if e["id"] not in used],
+        "samples": samples,
+    }
+    if n_unregistered or exc["expired"]:
+        parts: list[str] = []
+        if n_unregistered:
+            parts.append(f"未登记退市状态错位 {n_unregistered} 行")
+        if exc["expired"]:
+            ids = [e["id"] for e in exc["expired"]][:3]
+            parts.append(f"例外过期 {len(exc['expired'])} 条（review_by < as_of={as_of}）：{ids}")
+        return _result("19", FAIL, evidence, "；".join(parts))
+    if n_allowed:
+        return _result(
+            "19",
+            PASS,
+            evidence,
+            f"stock_basic {len(codes)} 行扫描：错位 {n_allowed} 行均为已登记例外",
+        )
+    return _result("19", PASS, evidence, f"stock_basic {len(codes)} 行扫描：退市状态一致（0 违例）")
 
 
 # ═════════════════════════════════════════════════════════════
@@ -1745,6 +1947,135 @@ def run_self_test() -> dict[str, Any]:
     }
 
 
+def run_self_test_19() -> dict[str, Any]:
+    """#19 stock_basic 退市一致性合成注入自检（正/负向；只写系统临时目录）。"""
+    cases: list[dict[str, Any]] = []
+
+    def _mk_market(td: Path, name: str, rows: list[dict[str, Any]]) -> Path:
+        market = td / name / "market_data"
+        (market / "metadata").mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.Table.from_pylist(rows), market / "metadata" / "stock_basic.parquet")
+        return market
+
+    def _mk_exc(td: Path, name: str, entries: list[dict[str, Any]]) -> Path:
+        path = td / f"{name}.json"
+        path.write_text(
+            json.dumps(
+                {"schema_version": _EXCEPTIONS_SCHEMA_VERSION, "entries": entries},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def _rec(name: str, res: dict[str, Any], expect: str, brief: dict[str, Any]) -> None:
+        cases.append(
+            {
+                "case": name,
+                "status": PASS if res["status"] == expect else FAIL,
+                "expect": expect,
+                "got": res["status"],
+                "brief": brief,
+            }
+        )
+
+    clean_rows = [
+        {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+        {"ts_code": "600001.SH", "list_status": "D", "delist_date": "20240102"},
+    ]
+    mismatch_rows = [
+        *clean_rows,
+        {"ts_code": "688496.SH", "list_status": "L", "delist_date": "20261211"},
+    ]
+    with tempfile.TemporaryDirectory(prefix="btf_data_assertions_st19_") as td:
+        root = Path(td)
+        as_of = "20261219"
+        no_exc = root / "no_exceptions.json"
+
+        res = check_19(_mk_market(root, "clean", clean_rows), as_of, exceptions_path=no_exc)
+        _rec(
+            "st19_clean_pass", res, PASS, {"n_unregistered": res["evidence"].get("n_unregistered")}
+        )
+
+        res = check_19(_mk_market(root, "mismatch", mismatch_rows), as_of, exceptions_path=no_exc)
+        _rec(
+            "st19_injected_mismatch_fail",
+            res,
+            FAIL,
+            {"n_unregistered": res["evidence"].get("n_unregistered")},
+        )
+
+        exc_ok = _mk_exc(
+            root,
+            "exc_ok",
+            [
+                {
+                    "id": "NF5-688496-20261219",
+                    "table": "stock_basic",
+                    "rule": "#19",
+                    "ts_code": "688496.SH",
+                    "reason": "自检合成注入（有效）",
+                    "review_by": "20270331",
+                }
+            ],
+        )
+        res = check_19(
+            _mk_market(root, "mismatch_exc", mismatch_rows), as_of, exceptions_path=exc_ok
+        )
+        _rec(
+            "st19_registered_exception_pass",
+            res,
+            PASS,
+            {"n_allowed": res["evidence"].get("n_allowed")},
+        )
+
+        exc_expired = _mk_exc(
+            root,
+            "exc_expired",
+            [
+                {
+                    "id": "NF5-688496-20261219",
+                    "table": "stock_basic",
+                    "rule": "#19",
+                    "ts_code": "688496.SH",
+                    "reason": "自检合成注入（过期）",
+                    "review_by": "20260101",
+                }
+            ],
+        )
+        res = check_19(
+            _mk_market(root, "mismatch_exp", mismatch_rows), as_of, exceptions_path=exc_expired
+        )
+        _rec(
+            "st19_expired_exception_fail",
+            res,
+            FAIL,
+            {"expired_exceptions": res["evidence"].get("expired_exceptions")},
+        )
+
+        d_missing_rows = [
+            {"ts_code": "000001.SZ", "list_status": "L", "delist_date": None},
+            {"ts_code": "600002.SH", "list_status": "D", "delist_date": None},
+        ]
+        res = check_19(_mk_market(root, "d_missing", d_missing_rows), as_of, exceptions_path=no_exc)
+        _rec(
+            "st19_d_missing_delist_fail",
+            res,
+            FAIL,
+            {"n_unregistered": res["evidence"].get("n_unregistered")},
+        )
+    n_pass = sum(1 for c in cases if c["status"] == PASS)
+    n_fail = len(cases) - n_pass
+    return {
+        "schema_version": "data_assertions.selftest.v1",
+        "n_cases": len(cases),
+        "n_pass": n_pass,
+        "n_fail": n_fail,
+        "cases": cases,
+        "notes": ["#19 例外登记过期不豁免（review_by < as_of → FAIL）；未使用例外不 FAIL"],
+    }
+
+
 # ═════════════════════════════════════════════════════════════
 # 运行编排
 # ═════════════════════════════════════════════════════════════
@@ -1809,6 +2140,8 @@ def run_checks(
         results.append(check_16())
     if "18" in wanted:
         results.append(check_18(known_gaps_path=known_gaps_path))
+    if "19" in wanted:
+        results.append(check_19(market, as_of))
     if "2" in wanted:
         results.append(check_2(market, as_of, run_dir=run_dir))
     if "10" in wanted:
@@ -1906,10 +2239,19 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.self_test:
         try:
-            payload = run_self_test()
+            payload_alert = run_self_test()
+            payload_19 = run_self_test_19()
         except Exception as exc:  # 自检异常按失败处理
             print(f"[error] self-test 异常：{type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
+        payload = {
+            **payload_alert,
+            "cases": [*payload_alert["cases"], *payload_19["cases"]],
+            "n_cases": payload_alert["n_cases"] + payload_19["n_cases"],
+            "n_pass": payload_alert["n_pass"] + payload_19["n_pass"],
+            "n_fail": payload_alert["n_fail"] + payload_19["n_fail"],
+            "notes": [*payload_alert["notes"], *payload_19["notes"]],
+        }
         if args.out:
             try:
                 out_path = Path(args.out)
@@ -1921,9 +2263,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(_dump(payload))
         else:
-            for case in payload["cases"]:
+            for case in payload_alert["cases"]:
                 print(f"[{case['status']}] {case['case']}")
-            print(f"self-test: {payload['n_pass']}/{payload['n_cases']} pass")
+            print(f"self-test: {payload_alert['n_pass']}/{payload_alert['n_cases']} pass")
+            for case in payload_19["cases"]:
+                print(f"[{case['status']}] {case['case']}")
+            print(f"self-test #19: {payload_19['n_pass']}/{payload_19['n_cases']} pass")
         return 0 if payload["n_fail"] == 0 else 1
     try:
         only = _parse_only(args.only)

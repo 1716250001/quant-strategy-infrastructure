@@ -64,6 +64,8 @@ from common.parquet_store import upsert_by_year
 from common.paths import ensure_dir
 from config import MARKET_DATA_DIR, PERIODIC_UPDATE_TARGETS
 from fetch.base import RateLimiter, get_pro, ts_call_with_retry
+from fetch.raw_snapshot import capture_raw_df, is_raw_table
+from tools.db.ingest_ts import record_ingest_df
 
 #: 状态文件（库根；与 .checkpoint.json 同层）
 STATE_NAME = ".periodic_state.json"
@@ -408,6 +410,14 @@ def fill_missing_codes(name, spec, pro, limiter, dry_run=False, verbose=False):
             failed.append(code)
             continue
         if df is not None and len(df):
+            _cap = None
+            if is_raw_table(name):
+                try:
+                    _cap = capture_raw_df(name, df, command="periodic_update:fill_missing")
+                except Exception as e:  # fail-closed：不落盘、不记断点
+                    print(f"    [ERROR] raw_snapshot {name} {code}: {e}")
+                    failed.append(code)
+                    continue
             d2 = _normalize(df)
             col = spec["date_col"]
             if col in d2.columns:
@@ -423,6 +433,12 @@ def fill_missing_codes(name, spec, pro, limiter, dry_run=False, verbose=False):
                     if r.get("fail"):
                         failed.append(code)  # 分区写失败 ⇒ 计入失败，不记断点
                         continue
+                    record_ingest_df(
+                        name,
+                        d2,
+                        "periodic_update:fill_missing",
+                        batch_id=_cap["batch_id"] if _cap else None,
+                    )
                     n_rows += int(r.get("added", 0))
         n_ok += 1  # 分区失败已在上面 continue，此处才是真成功
         if cp is not None:
@@ -563,7 +579,18 @@ def run_periodic_update(
                         }
                     )
                 continue
-            df, n_pulled, n_dropped, err = _prepare(df, spec)
+            _cap = None
+            _raw_err = None
+            if is_raw_table(name) and df is not None and len(df):
+                try:
+                    _cap = capture_raw_df(name, df, command="periodic_update")
+                except Exception as e:  # fail-closed：不归一化/不落盘/不记完成
+                    _raw_err = f"raw_snapshot: {e}"
+                    print(f"    [ERROR] {_raw_err}")
+            if _raw_err is not None:
+                df, n_pulled, n_dropped, err = None, 0, 0, _raw_err
+            else:
+                df, n_pulled, n_dropped, err = _prepare(df, spec)
             if err:
                 window_ok = False
                 err_msg = err
@@ -587,6 +614,12 @@ def run_periodic_update(
                         print(f"    [ERROR] {err_msg}")
                         results[name] = {"error": "分区写入失败", **r}
                     else:
+                        record_ingest_df(
+                            name,
+                            df,
+                            "periodic_update",
+                            batch_id=_cap["batch_id"] if _cap else None,
+                        )
                         print(f"    新增 {added} 行（幂等：重复拉取不再增行）")
                 else:
                     print("    [DRY-RUN] 不落盘")

@@ -62,6 +62,28 @@ class TradingState:
 LIMIT_PRICE_TOL = 1e-4
 
 
+def valid_limit_price(value: float | None) -> bool:
+    """单个涨跌停价是否有效：**有限数值且 > 0**（None/NaN/±inf/≤0 → False）。
+
+    D2-NF2（REQ-20261218-01）：主库 `stk_limit` 存在 `0`/负值/`inf` 等非正限价
+    （北交所 `920xxx.BJ` 无涨跌幅首日 `down_limit=0`、早期主板 `0/0` 缺值），
+    此类值不得送入比较——统一经本函数（或 `pyarrow.compute.is_finite` 同口径）
+    判定为**无效**（调用方置 `None`/剔除并告警）。
+    """
+    if value is None:
+        return False
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return False
+    return 0.0 < v < float("inf")  # NaN / ±inf 均不满足（NaN 比较恒 False）
+
+
+def valid_limit_prices(up: float | None, down: float | None) -> bool:
+    """涨停价与跌停价**同时有效**（`valid_limit_price(up) and valid_limit_price(down)`）。"""
+    return valid_limit_price(up) and valid_limit_price(down)
+
+
 def touch_limit_up(close: float, limit_up: float | None) -> bool:
     """收盘价是否触及涨停（相对容差比较；None=无涨停约束→False）。"""
     if limit_up is None or limit_up <= 0:
@@ -76,4 +98,12 @@ def touch_limit_down(close: float, limit_down: float | None) -> bool:
     return close <= limit_down * (1 + LIMIT_PRICE_TOL)
 
 
-__all__ = ["LIMIT_PRICE_TOL", "Bar", "TradingState", "touch_limit_down", "touch_limit_up"]
+__all__ = [
+    "LIMIT_PRICE_TOL",
+    "Bar",
+    "TradingState",
+    "touch_limit_down",
+    "touch_limit_up",
+    "valid_limit_price",
+    "valid_limit_prices",
+]

@@ -1,6 +1,6 @@
 # tools/db — 全量数据库治理子包（体检 · 结构 · 迁移 · 断点 · 新鲜度 · 指纹）
 
-> 事实锚点：2026-11-22 ｜ 模块数：13 ｜ 调用方式：`python main.py db <子命令>`（旧平铺名 `db-audit` 等为隐藏别名，等价）
+> 事实锚点：2026-12-19 ｜ 模块数：17 ｜ 调用方式：`python main.py db <子命令>`（旧平铺名 `db-audit` 等为隐藏别名，等价）
 
 ## 职责
 
@@ -20,6 +20,10 @@
 | `migrate.py` | by_code → by_year 迁移，分年流式＋行数双向校验 | `db migrate` → `run_migrate()` |
 | `ckpt_clean_once.py` | 清 page 域 `once` 死键，写前自动 `.bak-once-<时间戳>` | `python -m tools.db.ckpt_clean_once [--apply]` |
 | `fingerprint.py` | 全库树 parquet/state/other 三类分账指纹，快速档/`--deep` 两档 | `db fingerprint --build / --verify` |
+| `manifest.py` | 表级逻辑 manifest（REQ-20261218-01 D1a-G5；16 表白名单：rows/date/schema/files sha256；兼容 D2 index_weight 旧条目；只读 rc 0/1/2） | `python -m tools.db.manifest build --out <json> [--market-dir] [--tables] [--as-of] [--snapshot-id] [--json] [--deep]` / `verify --manifest <json> [--market-dir] [--json]` |
+| `index_weight_manifest.py` | `index_weight` 单表覆盖前 manifest（REQ-20261218-01 D2-NF6；`db_manifest.v1`；只读 rc 0/1/2） | `python tools/db/index_weight_manifest.py build --out <json> [--data-root] [--generated-at] [--json]` / `verify --manifest <json> [--data-root] [--json]` |
+| `ingest_ts.py` | `ingest_registry.jsonl` 伴随元数据（D1b-G1；`ingest_registry.v1` 事件追加辅助 `record_ingest_event/df` + 只读查询 CLI；历史 `unknown_history` 不伪造；rc 0/2） | `python tools/db/ingest_ts.py --table <t> [--date YYYYMMDD] [--json]`；`--table stock_basic [--snapshot]` |
+| `raw_snapshots_rotate.py` | `raw_snapshots/YYYYMMDD` 轮转清理（D1b-G4；默认 dry-run，`--apply` 才删；删前逐文件 manifest sha256 校验；`--keep-days` 30–90 默认 60；rc 0/1/2） | `python tools/db/raw_snapshots_rotate.py [--data-root <dir>] [--keep-days N] [--apply] [--json]` |
 | `freshness.py` | ds（内容）/dw（落盘）双条件分档，只读恒 exit 0 | `db freshness` → `run()` |
 | `meta_close.py` | 元数据刷新后九步 R12 收尾（声明重算＋补表重建），默认干跑 | `db meta-close --apply` |
 | `scale_check.py` | L1 量级锚 / L2 跨表勾稽 / L3 月度稳定性，只读 | `db scale-check --report / --stats` |
@@ -74,3 +78,5 @@ python tools/db/known_gaps_patch.py --patch <json> --apply  # 写盘（需单独
 - `schema_align` 对列集合真不一致的表不动、不补列；cast 失败的分区如实报告。
 - `ckpt_clean_once` 只删严格等于 `'once'` 的键；`fingerprint` 不接 regress，由人工/定时调用。
 - `checkpoint_registry` 无写方法，写侧仍归各 owner 模块。
+- `manifest.py` / `index_weight_manifest.py` 均为**只读**（不写主库/快照/数据行）；`manifest.py` 不接 `bt` 命令族/`COMMANDS` 15。
+- `ingest_ts.py`：查询只读；写侧仅 append 一行事件（失败 WARN 不阻断主数据、不伪造事件、不改 parquet）；`raw_snapshots_rotate.py` 默认只读 dry-run，`--apply` 才删过期日目录（删前 sha256 校验失败不删）。

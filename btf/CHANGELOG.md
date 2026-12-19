@@ -5,6 +5,34 @@
 
 ## [未发布]
 
+### 新增（Added）
+
+- **REQ-20261218-01 D2（批 1）非财务质量 NF1–NF6 + btf 防御性 guard（2026-12-19）**：
+  D2-NF2 非正限价：新增 `domain/market.py::valid_limit_price` / `valid_limit_prices`
+  （有限且 >0 才有效）；`data/state.py::StateSynthesizer` 装载 `stk_limit` 年表即把非正/
+  非有限侧置 None（`_limits`/`_limit_day` 同源，不把 0/负值送入比较）、
+  `limit_nonpositive_count` + 样本 ≤3 经 `degraded_notes()` 披露（同一行只计一次）、
+  新增构造参数 `strict_limits: bool = False`（默认 warn；True 遇非正限价 `ValueError`
+  fail-loud）；`execution/handler.py::NextOpenHandler._check` 涨跌停拒单加
+  `valid_limit_price` guard（`0`/负值不再误拒 `LIMIT_UP`/`LIMIT_DOWN`；正限价与 `None`
+  语义不变）；`data/quality.py::_check_cc5_limit` 以同口径剔除非正限价行（不计入
+  `ok_rows` 亦不计入冲突），输出非阻断告警 finding `CC-5-NP`（n=剔除行数、样本 ≤3；
+  `NON_BLOCKING_RULES` 纳入 `CC-5-NP`；`RuleResult.ok` 按阻断型 finding 判定，CC-7 语义
+  不变；正常全正限价计数/冲突行为不变）。D2-NF5：`tools/check_data_assertions.py` 新增
+  `#19 stock_basic 退市一致性`（`list_status='D' ⇒ delist_date` 非空；`delist_date` 非空∧
+  `list_status!='D'` 须命中 `tools/data_assertions_exceptions.json` 登记例外；必填/四元缺失
+  rc=2；`review_by < as_of` 过期 FAIL；未使用例外仅记 `stale_exception`；缺表/缺列
+  UNKNOWN）；`--self-test` 增 #19 正负向 5 例（原 5 例 15m 告警自检输出/契约不变）。
+  D2-NF3：`quality._full_day_suspensions` docstring 增口径告警（`suspend_timing` 全表
+  99.58% 空、仅 `suspend_type` S/R 可用、不得用 `timing` 做盘中判断）。D2-NF1/NF4：
+  `config/tables.py` 新增 `SNAPSHOT_ONLY_TABLES=("index_member_all",)`（当前行业快照，
+  禁止作历史源）与 `DEPRECATED_TABLES=("share_float",)`（弃用/读取拦截）+ 守卫测试。
+  D2-NF6：新增独立只读工具 `代码/tools/db/index_weight_manifest.py`（`build`/`verify`，
+  `db_manifest.v1`，rc 0/1/2；不在 btf 包内）。新增测试
+  `tests/unit/test_nonpositive_limit.py`、`tests/unit/test_index_member_guard.py`、
+  `test_s1_assertions.py` 追加 #19 用例（+48 例，l1）；btf 测试 1936→1984（非 L5 1914→1962；
+  l1 1101→1149）。零回归：全正限价 `states()` 逐位不变、锚点 verify digest 不变。
+
 ## [8.0.0] — 2026-12-19（**REQ-20261218-02 能力补齐：S0 口径 ＋ 执行时点缩量 ＋ 阈值治理 ＋ 独立数据质量门禁 ＋ 执行算法/TCA 首期**；7.0.0 以来累积变更整体定版）
 
 > 定版范围：7.0.0（2026-10-27）之后累积的全部未发布变更（REQ-20261121-01/03/04/06、REQ-20261122-03、REQ-20261123-01、REQ-20261211-01、REQ-20261212-01/02、REQ-20261213-02、REQ-20261216-01/02、REQ-20261217-01/02/03、REQ-20261218-02）随本版整体定版为 **8.0.0**；主工程版本独立不动。

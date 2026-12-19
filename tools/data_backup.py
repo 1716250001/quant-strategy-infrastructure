@@ -13,6 +13,8 @@ tools/data_backup.py — 全量数据冷备清单与校验（DB3；对齐 btf co
   --mirror          日备（CC-FIX-20 / R10-b，方案 A）：硬链增量快照 →
                     `D:\\全量数据\\_backup\\daily\\YYYYMMDD` ＋ `sha256.jsonl` 校验 →
                     7 版轮转＋周备 4 版（周备从当日整树硬链）
+                    ＋ 月备 `_backup\\monthly\\YYYYMM`（REQ-20261218-01 D1a-G5：硬链增量，
+                    sha256.jsonl + BACKUP-REPORT.md，当月随每日更新、跨月新建、保留 12 个月）
   --package         方案 C：config／known_gaps／表清单 → 本地 tar.xz（不上传）
 ⚠ **同盘不算备份**：`_backup` 与源同在 D 盘，仅防误删／写坏，**不防盘坏**。
 
@@ -64,6 +66,8 @@ DEFAULT_ROOT = Path(config.DATA_ROOT)
 DEFAULT_OUT = Path(config.PROJECT_DIR) / "备份" / "data-backup"
 MIRROR_ROOT = DEFAULT_ROOT / "_backup"  # 方案 A：与源同盘（仅防误删/写坏，不防盘坏）
 KEEP_DAILY, KEEP_WEEKLY = 7, 4
+#: REQ-20261218-01 D1a-G5：月备保留月数（`_backup/monthly/YYYYMM`；不改 daily/weekly 常量）
+KEEP_MONTHLY = 12
 
 # W-1（§458）：日备返回码三态化。此前 4 条路径全 return 1，消费方无法区分
 # 「今天已经备过」（正常）与「备份真的坏了」（失败）。
@@ -359,6 +363,59 @@ def _link_tree(src: Path, dst: Path) -> int:
             shutil.copy2(fp, out)
         n += 1
     return n
+
+
+def _update_monthly(src: Path, month_stamp: str) -> tuple[str, list[str], dict]:
+    """维护月备 `_backup/monthly/YYYYMM`（REQ-20261218-01 D1a-G5；硬链增量镜像）。
+
+    同 daily 逻辑：`sha256.jsonl` + `BACKUP-REPORT.md`，保留 `KEEP_MONTHLY` 个月。
+      · 当月目录已存在 → 以当月目录为增量基线重建（**当月随每日更新**）；
+      · 新月份 → 以上一月最近目录为增量基线（**跨月新建**）；
+      · 先写 `.tmp-<YYYYMM>` 并校验 sha256，全部通过后替换当月目录；失败保留原月备；
+      · 轮转只影响 `_backup/monthly`（旧月清理），**不改 daily/weekly 路径与输出格式**。
+    返回 `(month_stamp, 被滚出的旧月目录名列表, stats)`。
+    """
+    mroot = MIRROR_ROOT / "monthly"
+    mroot.mkdir(parents=True, exist_ok=True)
+    mdst = mroot / month_stamp
+    existing = sorted(d for d in mroot.iterdir() if d.is_dir() and not d.name.startswith("."))
+    if mdst.exists():
+        prev: Path | None = mdst
+    elif existing:
+        prev = existing[-1]
+    else:
+        # 首次开通月备且无历史月：以最近一份日备为硬链增量基线（同盘硬链，零重复复制；
+        # 仅 size+mtime 完全一致者链接，其余从源复制并重算 sha）
+        daily_root = MIRROR_ROOT / "daily"
+        daily_dirs = (
+            sorted(d for d in daily_root.iterdir() if d.is_dir() and not d.name.startswith("."))
+            if daily_root.is_dir()
+            else []
+        )
+        prev = daily_dirs[-1] if daily_dirs else None
+    stage = mroot / f".tmp-{month_stamp}"
+    if stage.exists():
+        shutil.rmtree(stage, ignore_errors=True)
+    entries, stats = _snapshot(src, stage, prev)
+    bad = _verify_snapshot(entries, stage)
+    if bad:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise RuntimeError(
+            f"月快照 sha256 mismatch {len(bad)} 条（已保留原月备，未替换）：{bad[:5]}"
+        )
+    if mdst.exists():
+        shutil.rmtree(mdst)
+    stage.rename(mdst)
+    with open(mdst / "sha256.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for e in entries:
+            e["backup"] = str(mdst / e["rel"])
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    stats["unique_bytes"] = _unique_bytes(MIRROR_ROOT)
+    stats["ratio"] = stats["unique_bytes"] / stats["bytes"] if stats["bytes"] else 0
+    extra = f"| 月备 | `{month_stamp}`（当月随每日更新；保留近 {KEEP_MONTHLY} 月）|\n"
+    _write_report(mdst, stats, bad, extra)
+    removed = _rotate(mroot, KEEP_MONTHLY)
+    return month_stamp, removed, stats
 
 
 def _unique_bytes(root: Path) -> int:
@@ -933,6 +990,16 @@ def mirror(src: Path = DEFAULT_ROOT, weekly: bool = True) -> int:
         removed += _rotate(MIRROR_ROOT / "weekly", KEEP_WEEKLY)
         if removed:
             print(f"[i] 轮转滚出: {', '.join(removed)}")
+        # REQ-20261218-01 D1a-G5：月备（当月随每日更新；跨月新建；保留 KEEP_MONTHLY=12）
+        try:
+            mstamp, mremoved, _mstats = _update_monthly(src, datetime.now().strftime("%Y%m"))
+        except Exception as e:  # daily 已完成不撤回；月备失败显式失败（不静默）
+            print(f"[FAIL] 月快照维护失败：{type(e).__name__}: {e}")
+            rc = RC_FAIL
+            return rc
+        print(f"[i] 月备 {mstamp} → {MIRROR_ROOT / 'monthly' / mstamp}")
+        if mremoved:
+            print(f"[i] 月备轮转滚出: {', '.join(mremoved)}")
         print("[OK] 备份成功，mismatch=0")
         rc = RC_OK
         return rc

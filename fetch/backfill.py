@@ -103,6 +103,24 @@ from fetch.base import (
     ts_call_with_retry,
     ts_fetch,
 )
+from fetch.raw_snapshot import capture_raw_df, is_raw_table  # D1b-G4：原始响应留档
+from tools.db.ingest_ts import (  # D1b-G1：伴随元数据 ingest_registry
+    date_counts,
+    is_registry_table,
+    record_ingest_df,
+    record_ingest_event,
+)
+
+
+def _try_capture_raw(name, df, where, command="backfill"):
+    """白名单表 raw_snapshot 捕获（fail-closed）；返回 (capture_info|None, ok_bool)。"""
+    if not is_raw_table(name) or df is None or len(df) == 0:
+        return None, True
+    try:
+        return capture_raw_df(name, df, command=command), True
+    except Exception as exc:  # noqa: BLE001 —— 消息已带 raw_snapshot 前缀
+        print(f"  [ERROR] raw_snapshot {name} {where}: {exc}")
+        return None, False
 
 BACKFILL_DIR_ROOT = MARKET_DATA_DIR  # 各 target 在 market_data 下建同名目录
 
@@ -438,6 +456,7 @@ def run_target(
     ignore_checkpoint=False,
     listed_codes=None,
     force_listed=False,
+    command="backfill",
 ):
     """执行单个 target。
 
@@ -449,6 +468,7 @@ def run_target(
                       落盘走主键去重, 重拉幂等。
     listed_codes:     --codes-file 清单，替代 resolve_codes（by_code 专用）。
     force_listed:     --force-listed，清单内代码即使库内已有也计入 pending。
+    command:          写入登记/留档的入口标识（daily_update 传 \"daily_update\"；默认 \"backfill\"）。
     """
     # codes-file 强制覆盖 mode 为 by_code：跳过 by_date/by_month 分支，走 by_code 路径
     # 这是 allow_codes_file 特例（如 fund_adj by_date 但 API 支持 ts_code 参数）
@@ -522,11 +542,19 @@ def run_target(
     #       5882 标的累计 35.7 分钟 > 限频下限 34.6 分钟 → 落盘成真瓶颈。
     #       其余 22 个 by_code 表的落盘被限频完全掩盖，故不启用（避免无谓复杂度）。
     _batch = None
+    _batch_pending: dict[str, tuple[dict[str, int], str | None]] = {}
     if mode == "by_code" and not date_override and by_code_needs_batch(name, target_dir):
 
         def _on_batch_flushed(keys):
             for _k in keys:
                 cp.mark_done(name, str(_k), library=lib, key_space=ks)
+                _pend = _batch_pending.pop(str(_k), None)
+                if _pend and is_registry_table(name):
+                    _cnts, _bid = _pend
+                    for _dk in sorted(_cnts):
+                        record_ingest_event(
+                            name, _dk, int(_cnts[_dk]), command, batch_id=_bid
+                        )
             cp.mark_fetched(name)  # CC-FIX-7：每次 flush 记一次表级拉取时间
 
         _batch = ByCodeBatchWriter(
@@ -560,10 +588,18 @@ def run_target(
           故此处不再直接 mark_done —— 保证"先落盘、后记断点"。
         """
         if ok and df is not None and not df.empty:
+            _cap, _cap_ok = _try_capture_raw(name, df, f"code={key}", command)
+            if not _cap_ok:
+                fail_ct["n"] += 1
+                return  # fail-closed：不落盘、不记断点
             ensure_dir(target_dir)
             dc = table_date_col(name)
             if dc and dc in df.columns:
                 if _batch is not None:
+                    _batch_pending[str(key)] = (
+                        date_counts(name, df),
+                        _cap["batch_id"] if _cap else None,
+                    )
                     _batch.add(df, str(key))  # 累积，落盘后由回调记断点
                 else:
                     # ⚠ 2026-09-22（P0）: 落盘失败（含"部分年份分区未写入"）
@@ -576,6 +612,12 @@ def run_target(
                     else:
                         cp.mark_done(name, str(key), library=lib, key_space=ks)
                         cp.mark_fetched(name)  # CC-FIX-7：单码落盘成功（rows 未知）
+                        record_ingest_df(
+                            name,
+                            df,
+                            command,
+                            batch_id=_cap["batch_id"] if _cap else None,
+                        )
             else:
                 # 无分区列 → 按标的单文件（仅 stock_company 这类静态元数据）
                 try:
@@ -691,6 +733,10 @@ def run_target(
                         if df2 is not None and len(df2) > nrow:
                             df = df2
                             truncated[-1] = (per, f"{nrow}→{len(df2)}")
+                _cap, _cap_ok = _try_capture_raw(name, df, f"period={per}", command)
+                if not _cap_ok:
+                    n_fail += 1
+                    continue  # fail-closed：不落盘、不记断点
                 _save_df(
                     target_dir,
                     conf["api"],
@@ -698,6 +744,13 @@ def run_target(
                     layout="by_year",
                     subset=conf.get("subset"),
                     date_col=dc,
+                )
+                record_ingest_df(
+                    name,
+                    df,
+                    command,
+                    batch_id=_cap["batch_id"] if _cap else None,
+                    default_key=str(per),
                 )
             # D4：分页补齐后仍触顶 ⇒ partial（不得记 done）
             _still_capped = bool(cap and df is not None and not df.empty and len(df) >= cap)
@@ -896,11 +949,23 @@ def run_target(
                 continue  # 不落盘、不记断点
             if soft:
                 _trunc_soft.append((s, e, nrow))
+            _cap = None
+            if df is not None and not df.empty:
+                _cap, _cap_ok = _try_capture_raw(name, df, f"range={s}~{e}", command)
+                if not _cap_ok:
+                    n_fail += 1
+                    continue  # fail-closed：不落盘、不记断点
             if df is not None:
                 n_ok += 1  # 实际成功数（触顶未落盘的已在上方 continue）
 
             if df is not None and not df.empty:
                 _save_df(target_dir, conf["api"], df, layout="single", subset=conf.get("subset"))
+                record_ingest_df(
+                    name,
+                    df,
+                    command,
+                    batch_id=_cap["batch_id"] if _cap else None,
+                )
             if df is not None:  # 仅调用成功才记断点, 失败留待续跑
                 # ⚠ 日更场景（date_override 非空）**不记断点**（2026-09-21）:
                 #   by_range 的断点键是 "start|end"，而日更的 end 端点每天漂移
@@ -956,12 +1021,25 @@ def run_target(
         dedup_sort = conf.get("dedup_sort")
 
         _flushed_seen = [0]
+        rows_by_day: dict[str, int] = {}
+        batch_by_day: dict[str, str | None] = {}
 
         def _on_date_flushed(done_keys, partial_keys):
             for _k in done_keys:
                 cp.mark_done(name, _k, library=lib, key_space=ks)
             for _k in partial_keys:
                 cp.mark_partial(name, _k, library=lib, key_space=ks)
+            if is_registry_table(name):
+                for _k in list(done_keys) + list(partial_keys):
+                    _rows = rows_by_day.pop(str(_k), 0)
+                    if _rows > 0:
+                        record_ingest_event(
+                            name,
+                            str(_k),
+                            int(_rows),
+                            command,
+                            batch_id=batch_by_day.pop(str(_k), None),
+                        )
             if partial_keys:
                 print(
                     f"    [partial] {name}: {len(partial_keys)} 天不完整"
@@ -1007,6 +1085,12 @@ def run_target(
                 )
                 with meta_lock:
                     meta[dt] = (pg, trunc)
+                _cap, _cap_ok = _try_capture_raw(name, df, f"date={dt}", command)
+                if not _cap_ok:
+                    return None  # fail-closed：不落盘/不记断点
+                if _cap is not None:
+                    with meta_lock:
+                        batch_by_day[str(dt)] = _cap["batch_id"]
                 return df
             # 同上：wait 由 ts_call_with_retry 内部保证，勿重复
             params = {dp: dt}
@@ -1014,7 +1098,14 @@ def run_target(
             # DB-R10 R10-1b：fields 仅在配置了才写入（未配 ⇒ 参数逐字段不变）
             if conf.get("fields"):
                 params["fields"] = conf["fields"]
-            return ts_call_with_retry(_pro, conf["api"], _lim, params, verbose=verbose)
+            df = ts_call_with_retry(_pro, conf["api"], _lim, params, verbose=verbose)
+            _cap, _cap_ok = _try_capture_raw(name, df, f"date={dt}", command)
+            if not _cap_ok:
+                return None  # fail-closed：不落盘/不记断点
+            if _cap is not None:
+                with meta_lock:
+                    batch_by_day[str(dt)] = _cap["batch_id"]
+            return df
 
         # ⚠ EE-FUND-9A (2026-10-18): fund_daily by_date 入口过滤 market=O 场外码。
         #   根因: tushare fund_daily(trade_date=X) 返回全市场（含 .OF），
@@ -1102,6 +1193,8 @@ def run_target(
                     if paged:
                         with meta_lock:
                             _partial = bool(meta.get(dt, (0, False))[1])
+                    if is_registry_table(name):
+                        rows_by_day[str(dt)] = rows_by_day.get(str(dt), 0) + len(df)
                     writer.add(df, dt, partial=_partial)  # 累积; flush 成功后才记断点
             done_ct["n"] += 1
 
@@ -1171,6 +1264,8 @@ def run_target(
             return ts_call_with_retry(_pro, conf["api"], _lim, params, verbose=verbose)
 
         n_ok = 0
+        m_fail = [0]
+        _month_pending: dict[str, tuple[dict[str, int], str | None]] = {}
 
         def _on_flushed(keys):
             """落盘成功后才记断点 + 计数。"""
@@ -1178,6 +1273,13 @@ def run_target(
             for k in keys:
                 cp.mark_done(name, k, library=lib, key_space=ks)
                 n_ok += 1
+                _pend = _month_pending.pop(str(k), None)
+                if _pend and is_registry_table(name):
+                    _cnts, _bid = _pend
+                    for _dk in sorted(_cnts):
+                        record_ingest_event(
+                            name, _dk, int(_cnts[_dk]), command, batch_id=_bid
+                        )
 
         ensure_dir(target_dir)
         writer = SingleBatchWriter(
@@ -1198,6 +1300,15 @@ def run_target(
             if df is None or len(df) == 0:
                 _on_flushed([key])  # 空结果：仍记断点（三态纪律）
             else:
+                _cap, _cap_ok = _try_capture_raw(name, df, f"month={key}", command)
+                if not _cap_ok:
+                    m_fail[0] += 1
+                    done_ct["n"] += 1
+                    return  # fail-closed：不缓冲、不记断点
+                _month_pending[key] = (
+                    date_counts(name, df),
+                    _cap["batch_id"] if _cap else None,
+                )
                 writer.add(df, key)
             done_ct["n"] += 1
             if done_ct["n"] % 50 == 0:
@@ -1223,7 +1334,9 @@ def run_target(
             "name": name,
             "est": est,
             "done": stat["ok"],
-            "fail": int(stat.get("fail") or 0) + int(getattr(writer, "write_fail", 0)),
+            "fail": int(stat.get("fail") or 0)
+            + int(getattr(writer, "write_fail", 0))
+            + m_fail[0],
         }
 
     # DB-R10 R10-1d：by_code 的默认拉取走 fetch.base.ts_fetch（其 extra_params 支持

@@ -471,6 +471,7 @@ def run_daily_update(
                     verbose=verbose,
                     date_override=dates,
                     ignore_checkpoint=True,
+                    command="daily_update",
                 )
                 if r:
                     results.append((name, r))

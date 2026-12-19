@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 32 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
-├─ tests/            1936 项（l1–l5 + smoke 五层）
+├─ tests/            1984 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -539,14 +539,18 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
   `--as-of` 缺省取只读 trade_cal 最新开市日（≤ daily 最新交易日；缺则 daily 最新；仍缺 rc=2）；
   `--run` 未提供时 #5/#9 记 `UNKNOWN`（reason="no --run"）；`--out`/`--json` 同构
   `data_assertions.v1`（键排序、无墙钟，同数据同参数逐字节一致）。
-- **9 项断言**：#13 未来视图变质（tmp PIT fixture + 四 PIT 访问器注入未来行 as_of 前
+- **10 项断言**：#13 未来视图变质（tmp PIT fixture + 四 PIT 访问器注入未来行 as_of 前
   逐位不变）；#14 decision_date 前挪一天子集（as_of=d−1 ⊆ as_of=d 按主键计数）；
   #15 财务表 `ann_date >= end_date`（`config.tables.NEGATIVE_LAG_EXCEPTIONS` 四元匹配
   放行且例外须含 exception_id/reason/status=="known_exception"；缺表/缺列 UNKNOWN）；
   #16 `fina_indicator` 单版本/latest-only 声明（REVISION_POLICY 非空 +
   `PIT_DEDUPE['fina_indicator']['latest_by']==[]`）；#18 `known_gaps.json` 结构断言
   （重复键/非法桶/缺必填结构 FAIL；`_comment*`/`_audit`/`market_e_count`/
-  `fund_basic_status_nan` 豁免；前后 sha256 一致）；#2 退市/并购/借壳计数
+  `fund_basic_status_nan` 豁免；前后 sha256 一致）；#19 `stock_basic` 退市一致性
+  （REQ-20261218-01 D2-NF5：`list_status='D' ⇒ delist_date` 非空；`delist_date` 非空∧
+  `list_status!='D'` 须命中 `tools/data_assertions_exceptions.json` 登记例外，否则 FAIL；
+  `review_by < as_of` 过期 FAIL；未使用例外只记 `stale_exception` 不 FAIL；必填/四元缺失
+  rc=2；缺表/缺列 UNKNOWN）；#2 退市/并购/借壳计数
   （namechange 关键词清单：退市=退市/终止上市、并购=并购/重大资产重组、借壳=借壳/重组上市；
   run 快照并集或 market 作用域；缺源表 UNKNOWN）；#10 daily/daily_basic 日期 ⊆
   trade_cal 开市日 + 时区感知 timestamp 列 FAIL；#5 AST 扫描 strategy_paths + 仓内模板
@@ -557,4 +561,28 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
   非严格递增，保持文件原序并含跨分区回退）。白名单
   `tools/data_assertions_whitelist.json`（四元组 `{file,rule,reason,review_by}`；缺项/
   非法 → rc=2；`review_by < as_of` → 过期 FAIL 且不豁免）。
-- `--self-test`：仅合成注入（干净样本 + 3 类告警正例 + 白名单过期），只写系统临时目录，rc=0/1。
+- `--self-test`：仅合成注入（干净样本 + 3 类告警正例 + 白名单过期 + #19 退市一致性正负 5 例），
+  只写系统临时目录，rc=0/1。
+
+---
+
+## 16. 非财务质量防御性守卫（REQ-20261218-01 D2）
+
+- **非正限价（NF2）**：`domain/market.py::valid_limit_price(v)` / `valid_limit_prices(up, down)`
+  （有限且 >0 才有效；None/NaN/±inf/≤0 → False）为统一口径出口。
+  `data/state.py::StateSynthesizer` 装载 `stk_limit` 年表即把非正/非有限侧置 None
+  （`_limits`/`_limit_day` 同源，不把 0/负值送入比较）；`limit_nonpositive_count` +
+  样本 ≤3 经 `degraded_notes()` 披露（同一行只计一次）；构造参数 `strict_limits: bool = False`
+  （默认 warn；True 遇非正限价 `ValueError` fail-loud）。`execution/handler.py`
+  `NextOpenHandler._check` 涨跌停拒单加 `valid_limit_price` guard（`limit_up_price=0` /
+  `limit_down_price=0` 不再误拒 `LIMIT_UP`/`LIMIT_DOWN`；正限价与 `None` 语义不变）。
+  `data/quality.py::_check_cc5_limit` 以同口径剔除非正限价行（不计入 `ok_rows` 亦不计入
+  冲突），输出非阻断告警 finding `CC-5-NP`（n=剔除行数、样本 ≤3；`NON_BLOCKING_RULES`
+  含 `CC-5-NP`；正常全正限价冲突/计数不变）。
+- **退市一致性（NF5）**：独立门禁 `#19` + 例外登记文件 `tools/data_assertions_exceptions.json`
+  （schema `data_assertions_exceptions.v1`，当前登记 `NF5-688496-20261219`，`review_by
+  20270331`；用户授权修正 `stock_basic` 后移除该条例外）。
+- **截面/弃用/停牌口径（NF1/NF3/NF4）**：`config/tables.py::SNAPSHOT_ONLY_TABLES`（`index_member_all`
+  当前行业快照，禁止作历史源）与 `DEPRECATED_TABLES`（`share_float` 弃用、读取拦截）；
+  `quality._full_day_suspensions` docstring 明注 `suspend_timing` 全表 99.58% 为空、
+  仅 `suspend_type` S/R 可用、不得用 `timing` 做盘中判断。
