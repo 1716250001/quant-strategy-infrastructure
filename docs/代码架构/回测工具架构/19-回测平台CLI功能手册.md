@@ -1,13 +1,13 @@
 > 事实锚点：2026-11-20
 > - 覆盖范围：btf CLI 手册
 > - 事实真源：btf CLI 注册
-> - 关键计数：1511（非 L5 1489 ＋ L5 22）＝工作区 2026-12-17 · 15 命令族 · `bt check` 10/10
+> - 关键计数：btf 8.0.0 · 1936（非 L5 1914 ＋ L5 22）＝工作区 2026-12-18 · 15 命令族 · `bt check` 10/10
 
-# btf 回测平台 · CLI 功能手册（**v0.4（btf 7.0.0，2026-11-20 校准）**；策略出仓＋性能/披露治理收口——KK/LL/MM 全批，7.0.0＝停牌判定修复＋CC-7）
+# btf 回测平台 · CLI 功能手册（**v0.4（btf 8.0.0，2026-12-19 校准）**；策略出仓＋性能/披露治理收口——KK/LL/MM 全批，8.0.0＝REQ-20261218-02 能力补齐）
 
 > **定位**：`bt` 命令行的**完整功能参考**——逐命令给出用途、语法、参数表、行为分步、输出样例、退出码与限制。
 > **只用工具**请看 [18-回测平台使用指引.md](18-回测平台使用指引.md)（5 分钟上手向；旧 20 号）；本手册面向「查参数、排故障、写自动化脚本」。
-> **口径来源**：实现 `代码/btf/btf/cli/main.py`（btf **7.0.0**；7.0.0 定版 2026-10-27）；全部命令帮助与只读命令输出于 **2026-09-30 在本机实测**复现，2026-10-06/07 增量命令（`freeze` / `--allow-short` / `--delisted-settlement`）随批实测，**2026-10-09 复核实测**；**2026-10-10 复核实测**（`bt --version` → `btf 1.2.4`；15 命令族含 `data`）；**2026-10-11 复核实测**（`bt --version` → `btf 1.3.1`——版本统一推进，无功能变更；**现版本见本手册头部，不在此行随批漂移**）。**2026-10-14 增量：`adhoc` 收编（HH-3，15 命令族；§4.14）——`adhoc` 保留（7.x 仍在用）**。**2026-10-25 增量（2.0.0）：策略出仓（`run.strategy_paths`，§4.2）／多基准（§7.2）／`bt dataset freeze` 清单契约与 MM-7 自锁修复（§4.8）／性能门槛 MM-8（§5.3）**。**2026-11-20 全量校准至 7.0.0**；**2026-11-22 D9 补 `bt data quality`、`bt dataset refresh-hash`、`validate --warmup`、`--delisted-settlement writeoff_at_delist` 第 3 档**。
+> **口径来源**：实现 `代码/btf/btf/cli/main.py`（btf **8.0.0**；8.0.0 定版 2026-12-19）；全部命令帮助与只读命令输出于 **2026-09-30 在本机实测**复现，2026-10-06/07 增量命令（`freeze` / `--allow-short` / `--delisted-settlement`）随批实测，**2026-10-09 复核实测**；**2026-10-10 复核实测**（`bt --version` → `btf 1.2.4`；15 命令族含 `data`）；**2026-10-11 复核实测**（`bt --version` → `btf 1.3.1`——版本统一推进，无功能变更；**现版本见本手册头部，不在此行随批漂移**）。**2026-10-14 增量：`adhoc` 收编（HH-3，15 命令族；§4.14）——`adhoc` 保留（7.x 仍在用）**。**2026-10-25 增量（2.0.0）：策略出仓（`run.strategy_paths`，§4.2）／多基准（§7.2）／`bt dataset freeze` 清单契约与 MM-7 自锁修复（§4.8）／性能门槛 MM-8（§5.3）**。**2026-11-20 全量校准至 7.0.0**；**2026-11-22 D9 补 `bt data quality`、`bt dataset refresh-hash`、`validate --warmup`、`--delisted-settlement writeoff_at_delist` 第 3 档**；**2026-12-19 全量校准至 8.0.0（REQ-20261218-02：B1/B4/B6/B2/B5 首期；`bt --version` → `btf 8.0.0`）**。
 > **2026-11-23 增量（REQ-20261122-03 CLI 可用性）**：`bt check` 默认 **10/10**，`bt check --full` 追加 L5 22 例（**11/11**，约 64 分钟）；`bt test --layer {l1,l2,l3,l4,l5,all}`（非法 rc=2）；`bt report`/`verify`/`show --latest`、`bt runs --json`（`--latest` 可与 `--out-dir` 并用）；`bt optimize --resume STATE_JSON`（状态 schema=1、逐组原子写、config/grid/objective 同源校验、幂等续跑；`workers>0` 进程池续跑未单测，见 04 已知缺口）；`bt data quality` 默认按 `namechange` PIT 推导 ST（`--st-symbols` 覆盖、`--no-st` 关闭；`namechange.end_date` 为**开区间**）。
 > **维护**：CLI 改动必须同步本手册；相邻文档：装配/引擎语义见 04/06 号，产物契约见 08 号，门禁口径见 09 号。
 > 2026-10-05 补 §0「输出解读纪律」（Q3 裁决 · 纪律类立即生效）。
@@ -129,7 +129,7 @@ flowchart LR
 | 项 | 值 |
 |---|---|
 | 解释器 | `D:\量化策略\代码\_venv\Scripts\python.exe` |
-| 命令入口 | `bt`（console script，已安装；`bt --version` → `btf 7.0.0`） |
+| 命令入口 | `bt`（console script，已安装；`bt --version` → `btf 8.0.0`） |
 | 等价调用 | `python -m btf.cli.main <命令>`（脚本化推荐，不依赖 console script） |
 | 仓库根 | `D:\量化策略\代码\btf`（含 `btf/` 包、`tests/`、`tools/`、`schemas/`、`examples/`） |
 
@@ -138,11 +138,11 @@ flowchart LR
 | 选项 | 说明 |
 |---|---|
 | `-h`, `--help` | 打印帮助（顶层或任意子命令；退出码 0） |
-| `--version` | 打印 `btf 7.0.0`（版本单一真源 `btf/_version.py`） |
+| `--version` | 打印 `btf 8.0.0`（版本单一真源 `btf/_version.py`） |
 
 ```bash
 $ bt --version
-btf 7.0.0
+btf 8.0.0
 
 $ bt --help
 usage: bt [-h] [--version]
@@ -1422,7 +1422,7 @@ $ bt cold-backup --verify <冷备目录>                  # ⑤ 异地校验（�
 ### 附录 A：速查卡（一屏带走）
 
 ```
-bt --version                                          # btf 7.0.0
+bt --version                                          # btf 8.0.0
 bt config-check <yaml> [--dump] [--resolve-strategy]  # 静态校验
 bt run --config <yaml> [--set K=V]... [--dry-run] [--out DIR] [--verbose]
 bt runs [--latest N] [--out-dir DIR]                  # 只读清单
