@@ -131,6 +131,10 @@ K-1 P15 零成交 fail-loud／P17 feed 路由／C-3 判据统一；K-2 P10 第�
 `factor_stale`／`review` 三档披露（`CHECK_IDS` 跳过 `CC-6`），不计入 `QualityReport.ok`。
 ＋ **工具落点治理**（`tools/_paths.py::SCRATCH_ROOT`，`stkdiv_audit` 不再污染仓内）。
 计数 **1249**（非 L5 1227 ＋ L5 22）。
+
+**7.0.0 → 8.0.0**（2026-12-19；**REQ-20261218-02 btf 工具与回测/风控/执行/实盘能力补齐**——7.0.0 以来累积未发布变更整体定版；主工程版本独立不动）：
+**B1 S0 口径**（新 run manifest 恒含生效 `analysis`（年化 252/Rf 0.0）/`delisted_settlement`（默认 `carry`）与 `config_effective` 同步、报告口径与成本三项披露、`OrderType.LIMIT` fail-closed 拒单 `LIMIT_UNSUPPORTED`）＋ **B4 执行时点现金缩量**（`execution.cash_shrink` 默认 true：费用后最大整手缩量成交并落审计字段，<1 手拒 `INSUFFICIENT_CASH` + `reason` 可区分；设 false 回退旧整单拒；卖单/T+1/涨跌停/停牌/VPP 不变量零改动）＋ **B6 阈值治理**（包内 `config/thresholds.v1.json` 14 规则 + `thresholds.py` 加载器 fail-loud/过期不生效/路径白名单 + `tools/s6_monitor.py`（去 pandas、确定性）独立硬上限 20% 取更严并双显示）＋ **B2 独立数据质量门禁**（`tools/check_data_assertions.py`：9 项断言 + 3 类 15m 告警 + 四元组白名单（过期 FAIL）+ 确定性输出；**不改 `bt selfcheck` 30 条 / `bt check` 10 项 / `COMMANDS` 15**）＋ **B5 首期执行算法与 TCA**（`execution.algo` enum `next_open|twap|pov` 默认 `next_open` 逐位零回归；`execution/algos.py` 时间片网格/跨午休/TWAP 切分/POV≤30%/VPP 取严；`analytics/tca.py` 费用/执行/延迟/合计 bps/分层/尾部/负成本占比/机会成本 h=1/5/20 truncated/容量统计；Fill 可选 `algo/venue/time_bucket/active_passive`；报告 TCA 章节仅 twap/pov 注入）＋ 收尾（`config/loader.py::_PATH_ENV` 豁免 `BTF_THRESHOLDS_PATH`）。
+**兼容性**：默认 `next_open` 零回归、`metrics.json` 15 项与 `metrics_digest` 不变、旧 run 产物与旧 HTML 只读不变；新 run `config_hash` 因生效默认回填变化；**默认 `execution.cash_shrink=true` 使新 run 现金不足 BUY 单改为整手缩量成交（跨 7.0.0/8.0.0 默认配置的新 run 成交/拒单数字不可直接比较）**。计数 **1936**（非 L5 1914 ＋ L5 22）；`bt check` **10/10**；15 命令族；依赖 8/8。
 """
 
-__version__ = "7.0.0"
+__version__ = "8.0.0"
