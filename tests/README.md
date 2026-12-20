@@ -40,6 +40,14 @@
 | `test_share_float_no_shrink.py` | `share_float` 折叠反例固化（禁止缩小） |
 | `test_structural_empty.py` | 「结构性空」守卫 |
 
+### 风险模型（REQ-20261219-01）
+| 文件 | 守卫内容 |
+|---|---|
+| `test_risk_model_config.py` | `risk_budget.v1` 配置/加载器 fail-loud 契约、schema 同构、过期/审批/opt-in 门禁（17 例，T1） |
+| `test_risk_model_risk_budget.py` | 风险预算优化器/可行判定/确定性降级/放松阶梯/告警审计（13 例，T2） |
+| `test_risk_model_package.py` | 独立子包 import 无副作用、CLI 契约（含 run-b3b/report）、依赖红线 AST 扫描、无墙钟（12 例，T8） |
+| `test_risk_model_c3.py` | δ 收缩公式/允许值、C3 预注册常量、`ratio_stats`/`stable_pass_verdict`/`last_td`/种子派生、报告确定性渲染与缺失输入（8 例，T3） |
+
 ## 运行方式
 
 ```bash

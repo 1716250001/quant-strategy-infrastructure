@@ -52,6 +52,7 @@ A股三层轮动金字塔策略的**全部代码 + 架构文档 + 自带运行�
 ├─ wind\                          WIND-LIB 第三库（4 模块：wind_gate 唯一调用入口 / catalog / config）
 ├─ push\                          推送（2 模块：pushplus）
 ├─ tools\                         运维/分析（12 模块 + db\ / export\ / research\ 三子包）
+├─ risk_model\                    风险模型独立子包（REQ-20261219-01 B3-A：risk_budget.v1 配置/优化器降级审计；不进 btf）
 ├─ tests\                         主工程单测（16 个）
 ├─ scripts\                       调度与批处理（6 个：含 CC_ScheduleDaily 入口 run_schedule_daily.bat
 │                                   与 install_schedule_task.ps1）
@@ -94,6 +95,7 @@ A股三层轮动金字塔策略的**全部代码 + 架构文档 + 自带运行�
 | `push\` | 推送 | `pushplus.py` |
 | `alt\` | alt 库（另类/海外数据，**物理隔离**于主库，13 模块） | `update.py`、`spec.py`（★ tier 单一真源）、`audit.py`、`backfill.py`、`list_backfill.py`、`oversize_fetch.py`、`us_backfill.py`、`verify_spec.py`、`reader.py`、`rate.py`、`urls.py`、`io.py`、`compat.py`、`config.py` |
 | `wind\` | WIND-LIB 第三库（4 模块） | `wind_gate.py`（**唯一调用入口**：先存后解析 / 记账 / 缓存 / 禁覆盖写）、`catalog.py`、`config.py` |
+| `risk_model\` | 风险模型（REQ-20261219-01 B3-A；独立子包，`python -m risk_model`，不进 btf） | `config.py`（risk_budget.v1 加载）/ `risk_budget.py`（惩罚迭代/降级审计）/ `audit.py` / `qp.py` / `data.py` / `estimators.py` / `metrics.py` / `cli.py` |
 
 > ⚠ **`strategies\` 已不存在**：奇点战法策略层于 2026-10-21 整体归档到 `_archive\strategies-奇点战法-20261021\`（活代码区无此包，`main.py qidian` 等入口已随之移除）。
 

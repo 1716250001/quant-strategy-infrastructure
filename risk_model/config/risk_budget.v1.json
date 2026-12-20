@@ -1,0 +1,102 @@
+{
+  "schema_version": "risk_budget.v1",
+  "file_version": 1,
+  "effective_from": "2026-12-20",
+  "enabled": false,
+  "degradation": {
+    "policy": "legacy_haircut",
+    "haircut": 0.8
+  },
+  "relaxation": {
+    "enabled": false,
+    "approver": null,
+    "why": null,
+    "version": 1,
+    "change_log": [
+      {
+        "at": "2026-12-20",
+        "by": "总控 03 v1",
+        "approver": null,
+        "from": null,
+        "to": {
+          "enabled": false
+        },
+        "why": "首版默认关闭；开启须已确认审批（owner/why/approver 非占位）"
+      }
+    ]
+  },
+  "profiles": [
+    {
+      "id": "cap85",
+      "description": "PC1≤85%（其余 PC2≤25%/PC3≤15%/PC4≤10%/PC5≤10%/residual≤20%）；来源 s3_opt_budget.py CAPS.cap85",
+      "caps": {
+        "PC1": 0.85,
+        "PC2": 0.25,
+        "PC3": 0.15,
+        "PC4": 0.1,
+        "PC5": 0.1,
+        "residual": 0.2
+      },
+      "owner": "风控负责人",
+      "who": "总控 03 v1",
+      "why": "S3-风险预算优化器原型-20261217 预注册样例复算",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-20",
+      "expiry": null,
+      "version": 1,
+      "change_log": [
+        {
+          "at": "2026-12-20",
+          "by": "总控 03 v1",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": {
+            "PC1": 0.85,
+            "PC2": 0.25,
+            "PC3": 0.15,
+            "PC4": 0.1,
+            "PC5": 0.1,
+            "residual": 0.2
+          },
+          "why": "首版样例，与 s3_opt_budget.json.caps.cap85 逐位一致"
+        }
+      ]
+    },
+    {
+      "id": "cap80",
+      "description": "PC1≤80%（其余同 cap85）；来源 s3_opt_budget.py CAPS.cap80",
+      "caps": {
+        "PC1": 0.8,
+        "PC2": 0.25,
+        "PC3": 0.15,
+        "PC4": 0.1,
+        "PC5": 0.1,
+        "residual": 0.2
+      },
+      "owner": "风控负责人",
+      "who": "总控 03 v1",
+      "why": "S3-风险预算优化器原型-20261217 预注册样例复算",
+      "approver": "风控负责人（待确认）",
+      "effective_from": "2026-12-20",
+      "expiry": null,
+      "version": 1,
+      "change_log": [
+        {
+          "at": "2026-12-20",
+          "by": "总控 03 v1",
+          "approver": "风控负责人（待确认）",
+          "from": null,
+          "to": {
+            "PC1": 0.8,
+            "PC2": 0.25,
+            "PC3": 0.15,
+            "PC4": 0.1,
+            "PC5": 0.1,
+            "residual": 0.2
+          },
+          "why": "首版样例，与 s3_opt_budget.json.caps.cap80 逐位一致"
+        }
+      ]
+    }
+  ]
+}

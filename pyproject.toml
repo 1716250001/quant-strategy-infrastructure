@@ -39,7 +39,7 @@ py-modules = ["indicators", "main"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["common*", "fetch*", "push*", "tools*", "config*", "alt*", "wind*", "cli*"]
+include = ["common*", "fetch*", "push*", "tools*", "config*", "alt*", "wind*", "cli*", "risk_model*"]
 exclude = ["__pycache__*"]
 
 [tool.setuptools.dynamic]
@@ -58,7 +58,7 @@ version = {attr = "config.__version__"}
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = [".", "alt", "common", "config", "fetch", "push", "tools"]
+src = [".", "alt", "common", "config", "fetch", "push", "tools", "risk_model"]
 extend-exclude = ["btf", "_archive", "_scratch", "_venv", "_python"]
 
 [tool.ruff.lint]

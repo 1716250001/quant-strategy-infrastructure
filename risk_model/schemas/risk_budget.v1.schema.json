@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "risk_model/schemas/risk_budget.v1.schema.json",
+  "title": "risk_model 风险预算配置（risk_budget.v1）",
+  "description": "REQ-20261219-01 D1/B3-A：独立风险预算治理契约（逐因子 cap、每项∈(0,1]、sum(caps)>1.0 由加载器强制校验，拒绝 0.90 预算和与归一化 sum=1.0）。治理字段模式对齐 thresholds.v1，但独立文件/独立 schema/独立加载器，不共享不修改 thresholds.v1。顶层/对象/caps 均 additionalProperties:false（未知字段 fail-loud）。默认 enabled=false（opt-in），degradation 固定 legacy_haircut + 0.8，relaxation 默认关闭且开启须已确认审批。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "file_version",
+    "effective_from",
+    "enabled",
+    "degradation",
+    "relaxation",
+    "profiles"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "risk_budget.v1" },
+    "file_version": { "type": "integer", "minimum": 1 },
+    "effective_from": {
+      "$ref": "#/$defs/date",
+      "description": "文件级生效起始日（YYYY-MM-DD）；晚于 as_of ⇒ RiskBudgetConfigError（allow_future=True 放行）"
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "默认 false（opt-in）；false 时调用风险预算档须显式 explicit_enable=True / --enable-risk-budget"
+    },
+    "degradation": { "$ref": "#/$defs/degradation" },
+    "relaxation": { "$ref": "#/$defs/relaxation" },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/profile" }
+    }
+  },
+  "$defs": {
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "nullable_date": {
+      "oneOf": [{ "$ref": "#/$defs/date" }, { "type": "null" }]
+    },
+    "factor_caps": {
+      "type": "object",
+      "required": ["PC1", "PC2", "PC3", "PC4", "PC5", "residual"],
+      "additionalProperties": false,
+      "properties": {
+        "PC1": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "PC2": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "PC3": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "PC4": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "PC5": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "residual": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "change_log_entry": {
+      "type": "object",
+      "required": ["at", "by", "approver", "from", "to", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "at": { "$ref": "#/$defs/date" },
+        "by": { "type": "string", "minLength": 1 },
+        "approver": { "type": "string", "minLength": 1 },
+        "from": {},
+        "to": {},
+        "why": { "type": "string", "minLength": 1 }
+      }
+    },
+    "relaxation_change_log_entry": {
+      "type": "object",
+      "required": ["at", "by", "approver", "from", "to", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "at": { "$ref": "#/$defs/date" },
+        "by": { "type": "string", "minLength": 1 },
+        "approver": { "type": ["string", "null"], "minLength": 1 },
+        "from": {},
+        "to": {},
+        "why": { "type": "string", "minLength": 1 }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "id",
+        "description",
+        "caps",
+        "owner",
+        "who",
+        "why",
+        "approver",
+        "effective_from",
+        "expiry",
+        "version",
+        "change_log"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "caps": { "$ref": "#/$defs/factor_caps" },
+        "owner": { "type": "string", "minLength": 1 },
+        "who": { "type": "string", "minLength": 1 },
+        "why": { "type": "string", "minLength": 1 },
+        "approver": { "type": "string", "minLength": 1 },
+        "effective_from": { "$ref": "#/$defs/date" },
+        "expiry": { "$ref": "#/$defs/nullable_date" },
+        "version": { "type": "integer", "minimum": 1 },
+        "change_log": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/change_log_entry" }
+        }
+      }
+    },
+    "relaxation": {
+      "type": "object",
+      "required": ["enabled", "approver", "why", "version", "change_log"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "approver": { "type": ["string", "null"], "minLength": 1 },
+        "why": { "type": ["string", "null"], "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "change_log": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/relaxation_change_log_entry" }
+        }
+      }
+    },
+    "degradation": {
+      "type": "object",
+      "required": ["policy", "haircut"],
+      "additionalProperties": false,
+      "properties": {
+        "policy": { "enum": ["legacy_haircut"] },
+        "haircut": { "const": 0.8 }
+      }
+    }
+  }
+}
