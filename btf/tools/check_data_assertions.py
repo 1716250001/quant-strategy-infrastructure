@@ -15,18 +15,42 @@
       主库 = `<data-root>/market_data`；15m = `<data-root>/sina_15m/parquet/daily`。
     - `--as-of` 缺省：只读 `trade_cal` 最新开市日（≤ daily 最新交易日；缺则取 daily
       最新交易日；仍缺 → rc=2）；写入输出 `as_of`。
-    - `--run <run_dir>`：启用 run 作用域断言 #5（center=True 静态 AST）/#9（VPP 披露）；
-      未提供 → 两项记 `UNKNOWN`（reason="no --run"，**不得静默 PASS**）。
-    - `--only`：逗号分隔 id 子集（断言 `2,5,9,10,13,14,15,16,18,19` 与
+    - `--run <run_dir>`：启用 run 作用域断言 #1（PIT ST 数据面）/#4（report_date 静态 AST）
+      /#5（center=True 静态 AST）/#8（可交易池/限价质检披露）/#9（VPP 披露）
+      /#17（run 级 data_version + 表级指纹）；未提供 → 六项记 `UNKNOWN`
+      （reason="no --run"，**不得静默 PASS**）。
+    - `--only`：逗号分隔 id 子集（断言 `1,2,3,4,5,8,9,10,13,14,15,16,17,18,19` 与
       `alert_dup,alert_quiet,alert_monotonic`）；未知 id → rc=2。
     - `--self-test`：仅跑合成注入（3 类告警正/负 + 干净样本 + 白名单过期 + #19 退市
       一致性正/负），只写系统临时目录、不触生产数据；rc=0 全过 / 1 失败。
     - 退出码：**0 无 FAIL（可含 PASS/UNKNOWN/SKIP）/ 1 有 FAIL / 2 用法/配置/IO 错**。
     - `--out` 落确定性 JSON（键排序、无墙钟、无随机；同数据同参数逐字节一致）；
       `--json` stdout 输出同构 JSON。`results` 按固定 id 顺序稳定排序
-      （数值断言 2→5→9→10→13→14→15→16→18→19，随后 alert_dup/alert_monotonic/alert_quiet）。
+      （数值断言 1→2→3→4→5→8→9→10→13→14→15→16→17→18→19，随后
+      alert_dup/alert_monotonic/alert_quiet）。
 
-**断言矩阵（10 项）**
+**断言矩阵（15 项）**
+    #1 PIT ST 历史口径 + 退市窗口数据面（仅 --run）：`data_quality_report.json`
+       `st_source=="namechange"` 且 `st_pairs_count` 非 bool int ≥0，否则 FAIL；
+       `metadata/stock_basic.parquet` 四列（ts_code/list_date/delist_date/list_status）与
+       `namechange/` 年 parquet 四列（ts_code/name/start_date/end_date）缺表/缺列 →
+       UNKNOWN；namechange `name` 列至少 1 行含 `ST`，否则 FAIL（PIT ST 历史无源）。
+    #3 数据层复权字段命名守卫（非 run）：价格表 daily/fund_daily/index_daily 最新年 parquet
+       schema 必含 nominal 列（ts_code/trade_date/open/high/low/close/pre_close），且列名
+       （lower）不得含 qfq/hfq/fwd/bwd/复权 或前缀 adj_/adjusted_，命中 → FAIL；
+       因子表 adj_factor/fund_adj 须存在且含 ts_code/trade_date/adj_factor（缺 → UNKNOWN）。
+    #4 研究代码 report_date 静态守卫（仅 --run；仿 #5）：AST 扫描 strategy_paths +
+       仓内 fixtures，命中 Name/Attribute/keyword/Constant `report_date` → FAIL
+       （财报联表须按 ann_date）；无文件可扫 → UNKNOWN；SyntaxError 记 evidence 不 FAIL。
+    #8 可交易池/限价质检披露（仅 --run）：`data_quality_report.json` 缺失/不可解析 → FAIL；
+       `ok is True`；`rules` 含 CC-1/CC-2/CC-3/CC-5 且各 ok；CC-5 findings 仅允许
+       `CC-5-NP`（非正限价剔除告警）；`extra.full_day_suspensions`（非 bool int ≥0）与
+       `extra.clauses` 五键（missing_prev_row/ipo_anchor/bse_segment/neeq_period/
+       delisting_period）齐备，缺失 → FAIL。
+    #17 run 级 data_version + 表级指纹强制断言（仅 --run）：`manifest.json` 缺失/不可解析
+       → FAIL；`data_version` 含 anchor_date（8 位数字）/content_hash（sha256:<hex>）/
+       tables（非空 str 列表）/tables_detail（dict 覆盖 tables，每项 table==key、
+       row_count 非 bool int >0、sample_hash 非空 hex len≥16、fingerprint_version ≥2）。
     #13 未来视图变质：tmp 合成 PIT fixture（年分区 parquet：metadata/trade_cal +
         income/fina_indicator/index_dailybasic/daily_basic/moneyflow）注入区间后未来行，
         经 `FundamentalPitLoader` / `DailyBasicLoader` / `MoneyflowLoader` /
@@ -110,11 +134,15 @@ PASS, FAIL, UNKNOWN, SKIP = "PASS", "FAIL", "UNKNOWN", "SKIP"
 _KNOWN_STATUSES = {PASS, FAIL, UNKNOWN, SKIP}
 
 #: 断言固定顺序（results 稳定排序：数值 id 升序 → 告警 id 字典序）
-ASSERTION_IDS = ("2", "5", "9", "10", "13", "14", "15", "16", "18", "19")
+ASSERTION_IDS = ("1", "2", "3", "4", "5", "8", "9", "10", "13", "14", "15", "16", "17", "18", "19")
 ALERT_IDS = ("alert_dup", "alert_monotonic", "alert_quiet")
 ALL_IDS = ASSERTION_IDS + ALERT_IDS
 
 _META: dict[str, tuple[str, str]] = {
+    "1": ("L2", "PIT ST 历史口径 + 退市窗口数据面（namechange/stock_basic）"),
+    "3": ("L2", "数据层复权字段命名守卫（价格表禁调整列；因子表承载）"),
+    "4": ("L3", "研究代码 report_date 静态守卫（财报联表须按 ann_date）"),
+    "8": ("L2", "可交易池/限价质检披露（CC-1/2/3/5 + 停牌/条款）"),
     "13": ("L2", "未来视图变质（PIT 访问器 as_of 前逐位不变）"),
     "14": ("L2", "decision_date 前挪一天子集（as_of=d−1 ⊆ as_of=d）"),
     "15": ("L2", "财务表 ann_date >= end_date（登记例外放行）"),
@@ -125,6 +153,7 @@ _META: dict[str, tuple[str, str]] = {
     "10": ("L2", "日历交集（daily/daily_basic ⊆ trade_cal）＋ UTC 口径"),
     "5": ("L3", "center=True 必须失败（策略源 AST 静态扫描）"),
     "9": ("L4", "VPP 运行时有效值/上限披露"),
+    "17": ("L2", "run 级 data_version + 表级指纹强制断言"),
     "alert_dup": ("L2", "15m 分钟级告警：重复主键 >1‰"),
     "alert_quiet": ("L2", "15m 分钟级告警：零成交量 K 线（15m 等价语义）"),
     "alert_monotonic": ("L2", "15m 分钟级告警：同 code 时间戳乱序/回退"),
@@ -2077,6 +2106,445 @@ def run_self_test_19() -> dict[str, Any]:
 
 
 # ═════════════════════════════════════════════════════════════
+# #1 PIT ST 历史口径 + 退市窗口数据面（仅 --run）
+# ═════════════════════════════════════════════════════════════
+def check_1(run_dir: Path | None, market_dir: Path) -> dict[str, Any]:
+    """#1：run 质检报告的 ST 口径 + stock_basic/namechange 数据面（PIT ST 历史无源即 FAIL）。"""
+    if run_dir is None:
+        return _result("1", UNKNOWN, {"run": False}, "no --run")
+    evidence: dict[str, Any] = {
+        "st_source": None,
+        "st_pairs_count": None,
+        "namechange_st_rows": None,
+        "stock_basic_columns": None,
+    }
+    dq_path = Path(run_dir) / "data_quality_report.json"
+    try:
+        dq = json.loads(dq_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _result("1", FAIL, evidence, f"data_quality_report.json 缺失/不可解析：{exc}")
+    if not isinstance(dq, dict):
+        return _result("1", FAIL, evidence, "data_quality_report.json 顶层非对象")
+    st_source = dq.get("st_source")
+    st_pairs = dq.get("st_pairs_count")
+    evidence["st_source"] = st_source
+    evidence["st_pairs_count"] = st_pairs
+    problems: list[str] = []
+    if st_source != "namechange":
+        problems.append(f"st_source={st_source!r} 非 'namechange'（PIT ST 历史口径缺失）")
+    if isinstance(st_pairs, bool) or not isinstance(st_pairs, int) or st_pairs < 0:
+        problems.append(f"st_pairs_count 须为非 bool int ≥0，得 {st_pairs!r}")
+    if problems:
+        return _result("1", FAIL, evidence, "；".join(problems))
+    sb_path = market_dir / "metadata" / "stock_basic.parquet"
+    if not sb_path.is_file():
+        return _result("1", UNKNOWN, evidence, "缺 metadata/stock_basic.parquet")
+    try:
+        sb_cols = list(pq.ParquetFile(sb_path).schema_arrow.names)
+    except Exception as exc_read:
+        return _result("1", UNKNOWN, evidence, f"stock_basic.parquet 不可读：{exc_read}")
+    evidence["stock_basic_columns"] = sb_cols
+    need_sb = ("ts_code", "list_date", "delist_date", "list_status")
+    miss_sb = [c for c in need_sb if c not in sb_cols]
+    if miss_sb:
+        return _result("1", UNKNOWN, evidence, f"stock_basic 缺列 {miss_sb}")
+    nc_dir = market_dir / "namechange"
+    nc_files = sorted(p for p in nc_dir.glob("*.parquet") if p.is_file()) if nc_dir.is_dir() else []
+    if not nc_files:
+        return _result("1", UNKNOWN, evidence, "缺 namechange 年分区 parquet")
+    need_nc = ("ts_code", "name", "start_date", "end_date")
+    st_rows = 0
+    for path in nc_files:
+        try:
+            schema_names = pq.ParquetFile(path).schema_arrow.names
+        except Exception as exc_read:
+            return _result("1", UNKNOWN, evidence, f"namechange 不可读（{path.name}）：{exc_read}")
+        miss_nc = [c for c in need_nc if c not in schema_names]
+        if miss_nc:
+            return _result("1", UNKNOWN, evidence, f"namechange 缺列 {miss_nc}（{path.name}）")
+        try:
+            names = pq.read_table(path, columns=["name"]).column("name").to_pylist()
+        except Exception as exc_read:
+            return _result(
+                "1", UNKNOWN, evidence, f"namechange name 列读取失败（{path.name}）：{exc_read}"
+            )
+        st_rows += sum(1 for name in names if name is not None and "ST" in str(name))
+    evidence["namechange_st_rows"] = st_rows
+    if st_rows < 1:
+        return _result("1", FAIL, evidence, "PIT ST 历史无源：namechange name 列无含 ST 行")
+    return _result(
+        "1",
+        PASS,
+        evidence,
+        f"st_source=namechange；namechange 含 ST 行 {st_rows}；stock_basic 四列齐备",
+    )
+
+
+# ═════════════════════════════════════════════════════════════
+# #3 数据层复权字段命名守卫（非 run）
+# ═════════════════════════════════════════════════════════════
+_PRICE_TABLES = ("daily", "fund_daily", "index_daily")
+_PRICE_NOMINAL_COLUMNS = (
+    "ts_code",
+    "trade_date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "pre_close",
+)
+_FACTOR_TABLES = ("adj_factor", "fund_adj")
+_FACTOR_COLUMNS = ("ts_code", "trade_date", "adj_factor")
+_ADJ_FORBIDDEN_TOKENS = ("qfq", "hfq", "fwd", "bwd", "复权")
+
+
+def _latest_year_parquet(directory: Path) -> Path | None:
+    """取目录下最新年 parquet（优先纯数字年份 stem；无则字典序末位）。"""
+    if not directory.is_dir():
+        return None
+    files = [p for p in directory.glob("*.parquet") if p.is_file()]
+    if not files:
+        return None
+    numeric = [p for p in files if p.stem.isdigit()]
+    pool = numeric or files
+    return max(pool, key=lambda p: (int(p.stem) if p.stem.isdigit() else -1, p.name))
+
+
+def _is_forbidden_adjusted_column(name: str) -> bool:
+    low = str(name).lower()
+    if any(token in low for token in _ADJ_FORBIDDEN_TOKENS):
+        return True
+    return low.startswith("adj_") or low.startswith("adjusted_")
+
+
+def check_3(market_dir: Path) -> dict[str, Any]:
+    """#3：价格表禁调整后/前复权列（只看 schema）；因子表承载复权。"""
+    tables_checked: list[str] = []
+    forbidden_hits: list[dict[str, str]] = []
+    factor_tables: list[str] = []
+    missing: list[str] = []
+    for table in _PRICE_TABLES:
+        path = _latest_year_parquet(market_dir / table)
+        if path is None:
+            missing.append(f"{table}:缺表/无年 parquet")
+            continue
+        try:
+            cols = list(pq.ParquetFile(path).schema_arrow.names)
+        except Exception as exc_read:
+            missing.append(f"{table}:不可读（{type(exc_read).__name__}）")
+            continue
+        miss = [c for c in _PRICE_NOMINAL_COLUMNS if c not in cols]
+        if miss:
+            missing.append(f"{table}:缺 nominal 列 {miss}")
+            continue
+        tables_checked.append(table)
+        for col in cols:
+            if _is_forbidden_adjusted_column(col):
+                forbidden_hits.append({"table": table, "column": col})
+    for table in _FACTOR_TABLES:
+        path = _latest_year_parquet(market_dir / table)
+        if path is None:
+            missing.append(f"{table}:缺表/无年 parquet")
+            continue
+        try:
+            cols = list(pq.ParquetFile(path).schema_arrow.names)
+        except Exception as exc_read:
+            missing.append(f"{table}:不可读（{type(exc_read).__name__}）")
+            continue
+        miss = [c for c in _FACTOR_COLUMNS if c not in cols]
+        if miss:
+            missing.append(f"{table}:缺列 {miss}")
+            continue
+        factor_tables.append(table)
+    evidence = {
+        "tables_checked": tables_checked,
+        "forbidden_hits": forbidden_hits,
+        "factor_tables": factor_tables,
+    }
+    if forbidden_hits:
+        detail = "；".join(f"{h['table']}.{h['column']}" for h in forbidden_hits[:5])
+        return _result("3", FAIL, evidence, f"禁止落库调整后/前复权价格列：{detail}")
+    if missing:
+        return _result("3", UNKNOWN, evidence, "缺表/缺列：" + "；".join(missing))
+    return _result(
+        "3",
+        PASS,
+        evidence,
+        f"3 价格表 nominal 列齐备且无复权命名；因子表 {factor_tables} 承载复权",
+    )
+
+
+# ═════════════════════════════════════════════════════════════
+# #4 研究代码 report_date 静态守卫（仅 --run；仿 #5）
+# ═════════════════════════════════════════════════════════════
+def _scan_report_date(path: Path) -> tuple[list[dict[str, Any]], str | None]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(text, filename=str(path))
+    except SyntaxError as exc:
+        return [], f"SyntaxError: {exc}"
+    except OSError as exc:
+        return [], f"OSError: {exc}"
+    lines = text.splitlines()
+    hits: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def _add(node: ast.AST, kind: str) -> None:
+        lineno = int(getattr(node, "lineno", 0) or 0)
+        key = (lineno, kind)
+        if key in seen:
+            return
+        seen.add(key)
+        snippet = lines[lineno - 1].strip()[:120] if 0 < lineno <= len(lines) else ""
+        hits.append({"file": path.name, "line": lineno, "kind": kind, "snippet": snippet})
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "report_date":
+            _add(node, "name")
+        elif isinstance(node, ast.Attribute) and node.attr == "report_date":
+            _add(node, "attribute")
+        elif isinstance(node, ast.keyword) and node.arg == "report_date":
+            _add(node, "keyword")
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.lower() == "report_date"
+        ):
+            _add(node, "constant")
+    return hits, None
+
+
+def check_4(run_dir: Path | None, manifest: dict[str, Any] | None) -> dict[str, Any]:
+    """#4：研究代码 AST 静态扫描，禁止 report_date（财报联表须按 ann_date）。"""
+    if run_dir is None or manifest is None:
+        return _result("4", UNKNOWN, {"run": False}, "no --run")
+    cfg = manifest.get("config_effective") or {}
+    run_cfg = cfg.get("run") or {}
+    raw_paths = run_cfg.get("strategy_paths") or []
+    roots: list[Path] = [Path(str(item)) for item in raw_paths]
+    builtin_template = _BTF_ROOT / "tests" / "fixtures"
+    if builtin_template.is_dir():
+        roots.append(builtin_template)
+    files: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        if root.is_file():
+            cand = [root]
+        elif root.is_dir():
+            cand = sorted(root.rglob("*.py"))
+        else:
+            continue
+        for p in cand:
+            key = str(p.resolve())
+            if key not in seen:
+                seen.add(key)
+                files.append(p)
+    hits: list[dict[str, Any]] = []
+    parse_errors: list[str] = []
+    for path in files:
+        got, err = _scan_report_date(path)
+        if err is not None:
+            parse_errors.append(f"{path.name}: {err}")
+        hits.extend(got)
+    hits.sort(key=lambda h: (h["file"], h["line"], h["kind"]))
+    evidence = {
+        "files_scanned": len(files),
+        "parse_errors": parse_errors[:3],
+        "n_hits": len(hits),
+        "samples": hits[:3],
+    }
+    if not files:
+        return _result("4", UNKNOWN, evidence, "无可扫描策略源（strategy_paths 为空/不存在）")
+    if hits:
+        return _result(
+            "4", FAIL, evidence, f"财报联表须按 ann_date，禁止 report_date（命中 {len(hits)} 处）"
+        )
+    return _result("4", PASS, evidence, f"{len(files)} 个研究源文件 AST 扫描：无 report_date")
+
+
+# ═════════════════════════════════════════════════════════════
+# #8 可交易池/限价质检披露（仅 --run）
+# ═════════════════════════════════════════════════════════════
+def check_8(run_dir: Path | None) -> dict[str, Any]:
+    """#8：data_quality_report 的 ok/rules(CC-1/2/3/5)/CC-5-NP/停牌/条款披露。"""
+    if run_dir is None:
+        return _result("8", UNKNOWN, {"run": False}, "no --run")
+    evidence: dict[str, Any] = {
+        "ok": None,
+        "rules_checked": [],
+        "cc5_np_findings": 0,
+        "full_day_suspensions": None,
+        "clauses_present": [],
+    }
+    dq_path = Path(run_dir) / "data_quality_report.json"
+    try:
+        dq = json.loads(dq_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _result("8", FAIL, evidence, f"data_quality_report.json 缺失/不可解析：{exc}")
+    if not isinstance(dq, dict):
+        return _result("8", FAIL, evidence, "data_quality_report.json 顶层非对象")
+    problems: list[str] = []
+    ok = dq.get("ok")
+    evidence["ok"] = ok
+    if ok is not True:
+        problems.append(f"ok={ok!r} 非 true")
+    rules = dq.get("rules")
+    rules_by_name: dict[str, dict[str, Any]] = {}
+    if isinstance(rules, list):
+        for item in rules:
+            if isinstance(item, dict) and isinstance(item.get("rule"), str):
+                rules_by_name.setdefault(item["rule"], item)
+    else:
+        problems.append("rules 非 list")
+    required_rules = ("CC-1", "CC-2", "CC-3", "CC-5")
+    checked: list[str] = []
+    cc5_np = 0
+    for name in required_rules:
+        entry = rules_by_name.get(name)
+        if entry is None:
+            problems.append(f"缺 {name}")
+            continue
+        if entry.get("ok") is not True:
+            problems.append(f"{name} ok={entry.get('ok')!r} 非 true")
+        checked.append(name)
+        if name == "CC-5":
+            findings = entry.get("findings")
+            if findings is None:
+                findings = []
+            if not isinstance(findings, list):
+                problems.append("CC-5 findings 非 list")
+            else:
+                for finding in findings:
+                    rule_tag = finding.get("rule") if isinstance(finding, dict) else None
+                    if rule_tag == "CC-5-NP":
+                        cc5_np += 1
+                    else:
+                        problems.append(f"CC-5 含阻断 finding（rule={rule_tag!r}）")
+    evidence["rules_checked"] = checked
+    evidence["cc5_np_findings"] = cc5_np
+    extra = dq.get("extra")
+    if not isinstance(extra, dict):
+        problems.append("extra 缺失/非 dict")
+    else:
+        fds = extra.get("full_day_suspensions")
+        if isinstance(fds, bool) or not isinstance(fds, int) or fds < 0:
+            problems.append(f"extra.full_day_suspensions 非法：{fds!r}")
+        else:
+            evidence["full_day_suspensions"] = fds
+        clauses = extra.get("clauses")
+        if not isinstance(clauses, dict):
+            problems.append("extra.clauses 缺失/非 dict")
+        else:
+            required_clauses = (
+                "missing_prev_row",
+                "ipo_anchor",
+                "bse_segment",
+                "neeq_period",
+                "delisting_period",
+            )
+            present = [key for key in required_clauses if key in clauses]
+            evidence["clauses_present"] = present
+            missing_clauses = [key for key in required_clauses if key not in clauses]
+            if missing_clauses:
+                problems.append(f"extra.clauses 缺键 {missing_clauses}")
+    if problems:
+        return _result("8", FAIL, evidence, "；".join(problems))
+    return _result(
+        "8",
+        PASS,
+        evidence,
+        (
+            f"质检披露齐备：ok=true；规则 {checked} 均 ok；CC-5-NP {cc5_np} 条；"
+            f"full_day_suspensions={evidence['full_day_suspensions']}；条款 5/5"
+        ),
+    )
+
+
+# ═════════════════════════════════════════════════════════════
+# #17 run 级 data_version + 表级指纹强制断言（仅 --run）
+# ═════════════════════════════════════════════════════════════
+def check_17(run_dir: Path | None, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+    """#17：manifest.data_version 与 tables_detail 表级指纹强制齐备。"""
+    if run_dir is None:
+        return _result("17", UNKNOWN, {"run": False}, "no --run")
+    evidence: dict[str, Any] = {
+        "anchor_date": None,
+        "content_hash": None,
+        "n_tables": 0,
+        "tables": [],
+    }
+    if manifest is None:
+        manifest_path = Path(run_dir) / "manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return _result("17", FAIL, evidence, f"manifest.json 缺失/不可解析：{exc}")
+    if not isinstance(manifest, dict):
+        return _result("17", FAIL, evidence, "manifest.json 顶层非对象")
+    data_version = manifest.get("data_version")
+    if not isinstance(data_version, dict):
+        return _result("17", FAIL, evidence, "manifest 缺 data_version（或非 dict）")
+    anchor = data_version.get("anchor_date")
+    content_hash = data_version.get("content_hash")
+    tables = data_version.get("tables")
+    tables_detail = data_version.get("tables_detail")
+    evidence["anchor_date"] = anchor
+    evidence["content_hash"] = content_hash
+    problems: list[str] = []
+    if not (isinstance(anchor, str) and len(anchor) == 8 and anchor.isdigit()):
+        problems.append(f"anchor_date 须为 8 位数字串，得 {anchor!r}")
+    if not (
+        isinstance(content_hash, str)
+        and content_hash.startswith("sha256:")
+        and len(content_hash) > len("sha256:")
+        and all(ch in "0123456789abcdefABCDEF" for ch in content_hash[len("sha256:") :])
+    ):
+        problems.append(f"content_hash 须为 sha256:<hex>，得 {content_hash!r}")
+    tables_list: list[str] = []
+    if (
+        isinstance(tables, list)
+        and len(tables) > 0
+        and all(isinstance(item, str) and item for item in tables)
+    ):
+        tables_list = list(tables)
+    else:
+        problems.append(f"tables 须为非空 str 列表，得 {tables!r}")
+    evidence["n_tables"] = len(tables_list)
+    evidence["tables"] = tables_list[:5]
+    if not isinstance(tables_detail, dict):
+        problems.append("tables_detail 缺失/非 dict")
+        tables_detail = {}
+    for key in tables_list:
+        entry = tables_detail.get(key)
+        if not isinstance(entry, dict):
+            problems.append(f"tables_detail 缺 {key}")
+            continue
+        if entry.get("table") != key:
+            problems.append(f"{key}: table={entry.get('table')!r} 与 key 不一致")
+        row_count = entry.get("row_count")
+        if isinstance(row_count, bool) or not isinstance(row_count, int) or row_count <= 0:
+            problems.append(f"{key}: row_count 须为非 bool int >0，得 {row_count!r}")
+        sample_hash = entry.get("sample_hash")
+        if not (
+            isinstance(sample_hash, str)
+            and len(sample_hash) >= 16
+            and all(ch in "0123456789abcdefABCDEF" for ch in sample_hash)
+        ):
+            problems.append(f"{key}: sample_hash 须为非空 hex 串（len≥16），得 {sample_hash!r}")
+        fpv = entry.get("fingerprint_version")
+        if isinstance(fpv, bool) or not isinstance(fpv, int) or fpv < 2:
+            problems.append(f"{key}: fingerprint_version 须为非 bool int ≥2，得 {fpv!r}")
+    if problems:
+        return _result("17", FAIL, evidence, "；".join(problems[:6]))
+    return _result(
+        "17",
+        PASS,
+        evidence,
+        f"data_version 齐备：anchor_date={anchor}；{len(tables_list)} 表指纹覆盖完整",
+    )
+
+
+# ═════════════════════════════════════════════════════════════
 # 运行编排
 # ═════════════════════════════════════════════════════════════
 def _parse_only(raw: str | None) -> list[str]:
@@ -2130,6 +2598,16 @@ def run_checks(
     alerts_summary: dict[str, Any] = {}
     notes = [_ALERT_SEMANTICS[k] for k in ALERT_IDS]
 
+    if "1" in wanted:
+        results.append(check_1(run_dir, market))
+    if "3" in wanted:
+        results.append(check_3(market))
+    if "4" in wanted:
+        results.append(check_4(run_dir, manifest))
+    if "8" in wanted:
+        results.append(check_8(run_dir))
+    if "17" in wanted:
+        results.append(check_17(run_dir, manifest))
     if "13" in wanted:
         results.append(check_13())
     if "14" in wanted:
@@ -2223,7 +2701,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--data-root", help="数据根（默认 工作区根/全量数据 或 MARKET_DATA_DIR.parent）"
     )
     parser.add_argument("--as-of", dest="as_of", help="YYYYMMDD（缺省取只读主库最新开市日）")
-    parser.add_argument("--run", help="run 目录（启用 #5/#9；未提供则两项 UNKNOWN）")
+    parser.add_argument("--run", help="run 目录（启用 #1/#4/#5/#8/#9/#17；未提供则六项 UNKNOWN）")
     parser.add_argument("--out", help="输出 JSON 路径（确定性；键排序/无墙钟）")
     parser.add_argument("--json", action="store_true", help="stdout 输出完整 JSON")
     parser.add_argument("--only", help="逗号分隔 id 子集，如 13,14,15 或 alert_dup,alert_quiet")

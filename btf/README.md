@@ -128,7 +128,7 @@ run:
 | `bt cold-backup` | 跨版本源码冷备（`--verify DIR` 校验既有冷备） |
 | `bt config-check <yaml>` | 仅校验配置（不跑） |
 
-工具类（`tools/`）：`schema_guard.py` 配置键一致性 · `feed_universe_check.py` feed↔标的路由预检 · `zero_fill_check.py` 零成交普查 · `stkdiv_audit.py` 送转审计 · `delist_audit.py` 退市残仓审计 · `cold_backup.py` 冷备 · `s6_monitor.py` S6 阈值监控重放（见 §14） · `check_data_assertions.py` 独立数据质量门禁（见 §15）。
+工具类（`tools/`）：`schema_guard.py` 配置键一致性 · `feed_universe_check.py` feed↔标的路由预检 · `zero_fill_check.py` 零成交普查 · `stkdiv_audit.py` 送转审计 · `delist_audit.py` 退市残仓审计 · `cold_backup.py` 冷备 · `s6_monitor.py` S6 阈值监控重放（见 §14） · `check_data_assertions.py` 独立数据质量门禁（见 §15） · `s6_governance.py` / `s6_live_monitor.py` / `s6_kill_switch.py` S6 Phase2-A 最小闭环（见 §14）。
 
 ---
 
@@ -529,6 +529,40 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
   替代 `generated_at`（`--as-of` 缺省取 run 末快照 date），同输入同参数逐字节一致；
   默认输出目录 `回测产物/derived/s6_monitor/`；退出码 0 成功 / 1 run 数据错 / 2 用法或阈值配置错。
   熔断仅为**跑后重放模拟**（不执行动作；实时熔断/接口属 B7 另立需求）。
+- **B7-A 最小闭环（REQ-20261220-01，2026-12-20）**：三个独立工具（`btf/tools/`，仅 stdlib +
+  btf + 同目录模块；不改 `thresholds.v1.json`、不改 `s6_monitor.py` 行为、不改 `btf/btf/**`、
+  不新增依赖；不接券商、不下真实订单、无网络；输出固定 disclaimer——本地准实时/影子干跑，
+  不代表实盘实时监控或实时熔断）：
+  - `python tools/s6_governance.py [--thresholds <path>] [--as-of YYYY-MM-DD] [--json] [--out <json>]`
+    —— opt-in 治理校验（`governance.v1`）：逐规则 `APPROVER_UNSIGNED`（approver 空/占位词
+    待确认/待签认/待定/pending/tbd）、`EXPIRY_MISSING`（expiry=null）、`EXPIRY_PASSED`
+    （expiry < as_of）；任一违规 ⇒ `passed=false`/rc=1，阻断 paper 与 arm；`violation_counts`
+    恒含 3 键；缺省不落盘；现状 `thresholds.v1` 14 占位 + 14 null（如实记为违规，不代签）；
+  - `python tools/s6_live_monitor.py --run <run_dir> [--out <dir>] [--thresholds <path>]
+    [--as-of YYYY-MM-DD] [--mode {dry_run,paper}] [--json]` —— 本地准实时巡检（one-shot）：
+    只读 run 产物，评估复用 `s6_monitor.build_monitor`；默认 `dry_run`（无论治理是否通过都
+    写出并列出 violations 计数/≤10 样本）；`paper` 需治理通过，否则 rc=1 且零文件写出；
+    输出目录缺省 `回测产物/derived/s6_live_monitor/`：`live_<run_id>.json`
+    （`s6_live_monitor.v1`）、`latest.json`、`audit.jsonl`（append-only；EVALUATION/ALERT/
+    BREAKER_FIRST_TRIGGER/PAPER_DRYRUN 按键去重，重复运行逐字节一致）；paper 通过时另写
+    `shadow_<run_id>.json`（`shadow_dryrun.v1`）+ `paper_fills.jsonl`（消费 `order_submitted`
+    订单意图且 `created_at <= as_of`，按 `order_id` 匹配 `fills.jsonl`：SIMULATED_MATCH /
+    UNFILLED_SHADOW，`fill_rate = n_matched/n_orders`，0 订单为 null）；`--as-of` 缺省取 run
+    末快照 date；无墙钟；退出码 0/1/2；
+  - `python tools/s6_kill_switch.py [--state-dir <dir>] [--thresholds <path>]
+    [--as-of YYYY-MM-DD] <command> [options]` —— 独立本地状态机（`kill_switch.v1`）：
+    `DISABLED`（默认，无状态文件即此态）/`ARMED`/`TRIGGERED`/`HALTED`；`status` 只读零写入；
+    `arm` 前置 = 治理 `passed=true`（否则 rc=1 零写入）；`trigger --reason <text>
+    [--source manual|auto]`（ARMED→TRIGGERED）；`sync --run <run_dir>`（ARMED 时按
+    `s6_monitor` 熔断模拟自动转移：`triggered` 任一为真或 `state_reached ∈ {SOFT_HALT,
+    HARD_HALT}` ⇒ `source=auto`、`reason=auto:<首个触发键>`；干净 run 保持 ARMED 不追加）；
+    `halt --reason`（ARMED|TRIGGERED→HALTED）；`reset --reason`（TRIGGERED|HALTED→DISABLED）；
+    `state.json` + `audit.jsonl`（`seq` 递增；同 as_of 同命令重复 = no-op，逐字节不变）；
+    缺 reason/非法转移 rc=1 零写入，坏 state rc=2；缺省状态目录
+    `回测产物/derived/s6_kill_switch/`；退出码 0/1/2；
+  - 边界：以上仅为本地干跑/审计能力，不宣称 S6 Phase2/3 上线、实时熔断或实盘监控；
+    模拟网关/OMS、pre-trade、R1–R9 对账、实时 L1–L6、回测↔模拟一致性等不在本批（见
+    REQ-20261220-01 03 §2.3）。
 
 ---
 
@@ -543,9 +577,22 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
   **0 无 FAIL（可含 PASS/UNKNOWN/SKIP）/ 1 有 FAIL / 2 用法/配置/IO 错**。
   `--data-root` 缺省取 `<工作区根>/全量数据`（若存在）否则 `MARKET_DATA_DIR.parent`；
   `--as-of` 缺省取只读 trade_cal 最新开市日（≤ daily 最新交易日；缺则 daily 最新；仍缺 rc=2）；
-  `--run` 未提供时 #5/#9 记 `UNKNOWN`（reason="no --run"）；`--out`/`--json` 同构
-  `data_assertions.v1`（键排序、无墙钟，同数据同参数逐字节一致）。
-- **10 项断言**：#13 未来视图变质（tmp PIT fixture + 四 PIT 访问器注入未来行 as_of 前
+  `--run` 未提供时 run 作用域 6 项（#1/#4/#5/#8/#9/#17）记 `UNKNOWN`（reason="no --run"）；
+  `--out`/`--json` 同构 `data_assertions.v1`（键排序、无墙钟，同数据同参数逐字节一致）。
+- **15 项断言**（REQ-20261220-01 C3 新增 #1/#3/#4/#8/#17；`--run` 作用域
+  #1/#4/#5/#8/#9/#17）：#1 PIT ST 历史口径 + 退市窗口数据面（`data_quality_report`
+  `st_source=="namechange"` 且 `st_pairs_count` 非 bool int ≥0；`stock_basic` 四列 +
+  `namechange` 四列齐备；`namechange.name` 至少 1 行含 ST，否则 FAIL）；
+  #3 数据层复权字段命名守卫（`daily`/`fund_daily`/`index_daily` 最新年 schema 必含
+  nominal 列且列名不得含 qfq/hfq/fwd/bwd/复权 或前缀 adj_/adjusted_，命中 FAIL；
+  复权由 `adj_factor`/`fund_adj` 因子表承载）；#4 研究代码 `report_date` 静态 AST 守卫
+  （strategy_paths + 仓内 fixtures 命中 Name/Attribute/keyword/Constant `report_date` →
+  FAIL，财报联表须按 ann_date；无文件可扫 UNKNOWN）；#8 可交易池/限价质检披露
+  （`ok is True`、CC-1/CC-2/CC-3/CC-5 均 ok、CC-5 findings 仅允许 `CC-5-NP`、
+  `extra.full_day_suspensions` 非 bool int ≥0、`extra.clauses` 五键齐备）；
+  #17 run 级 `data_version` + 表级指纹强制断言（anchor_date 8 位 / content_hash
+  `sha256:<hex>` / tables 非空 / tables_detail 覆盖且 row_count>0、sample_hash hex
+  len≥16、fingerprint_version≥2）；#13 未来视图变质（tmp PIT fixture + 四 PIT 访问器注入未来行 as_of 前
   逐位不变）；#14 decision_date 前挪一天子集（as_of=d−1 ⊆ as_of=d 按主键计数）；
   #15 财务表 `ann_date >= end_date`（`config.tables.NEGATIVE_LAG_EXCEPTIONS` 四元匹配
   放行且例外须含 exception_id/reason/status=="known_exception"；缺表/缺列 UNKNOWN）；
@@ -586,8 +633,9 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
   冲突），输出非阻断告警 finding `CC-5-NP`（n=剔除行数、样本 ≤3；`NON_BLOCKING_RULES`
   含 `CC-5-NP`；正常全正限价冲突/计数不变）。
 - **退市一致性（NF5）**：独立门禁 `#19` + 例外登记文件 `tools/data_assertions_exceptions.json`
-  （schema `data_assertions_exceptions.v1`，当前登记 `NF5-688496-20261219`，`review_by
-  20270331`；用户授权修正 `stock_basic` 后移除该条例外）。
+  （schema `data_assertions_exceptions.v1`，当前 `entries=[]`——NF5 1 行修正已于 2026-12-19
+  完成：`changed=1`，`list_status@636 'L'->'D'`，回执 `REQ-20261218-01-NF5-fix-20261219.md`；
+  原例外 `NF5-688496-20261219` 已移除；`stale_exceptions=[]`）。
 - **截面/弃用/停牌口径（NF1/NF3/NF4）**：`config/tables.py::SNAPSHOT_ONLY_TABLES`（`index_member_all`
   当前行业快照，禁止作历史源）与 `DEPRECATED_TABLES`（`share_float` 弃用、读取拦截）；
   `quality._full_day_suspensions` docstring 明注 `suspend_timing` 全表 99.58% 为空、

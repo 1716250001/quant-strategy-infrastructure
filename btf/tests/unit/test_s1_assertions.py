@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""L1 单测：独立数据质量门禁断言（REQ-20261218-02 D3 / B2；工具 `tools/check_data_assertions.py`）。
+"""L1 单测：独立数据质量门禁断言（REQ-20261218-02 D3 / B2；REQ-20261220-01 C3 扩至 15 项）。
 
-覆盖 03 §14.3 / §14.4：
-    - 10 项断言逐项正/负向（#13/#14/#15/#16/#18/#19 必齐备 + #2/#10/#5/#9）；
+覆盖 03 §14.3 / §14.4 与 REQ-20261220-01 03 §五：
+    - 15 项断言逐项正/负向（#13/#14/#15/#16/#18/#19 + #2/#10/#5/#9 +
+      C3 新增 #1/#3/#4/#8/#17）；
     - 工具级：退出码 0/1/2、`--out` 两次运行逐字节一致、`--only` 子集、
-      `known_gaps` sha 前后一致、缺 `--run` 时 #5/#9=UNKNOWN（非 PASS）。
+      `known_gaps` sha 前后一致、缺 `--run` 时 run 作用域 6 项
+      （#1/#4/#5/#8/#9/#17）=UNKNOWN（非 PASS）。
 只使用 `tmp_path` 合成 fixture，不依赖真实库 / 真实 15m。
 """
 
@@ -956,3 +958,490 @@ class TestCheck19StockBasicDelistConsistency:
         out = capsys.readouterr().out
         assert "self-test: 5/5 pass" in out
         assert "self-test #19: 5/5 pass" in out
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 新增：#1 PIT ST 历史口径 + 退市窗口数据面（REQ-20261220-01）
+# ═════════════════════════════════════════════════════════════
+_STOCK_BASIC_FULL_SCHEMA = pa.schema(
+    [
+        ("ts_code", pa.string()),
+        ("list_date", pa.string()),
+        ("delist_date", pa.string()),
+        ("list_status", pa.string()),
+    ]
+)
+_NAMECHANGE_SCHEMA = pa.schema(
+    [
+        ("ts_code", pa.string()),
+        ("name", pa.string()),
+        ("start_date", pa.string()),
+        ("end_date", pa.string()),
+    ]
+)
+
+
+def _mk_check1_fixture(
+    tmp_path: Path,
+    *,
+    report: dict | None = None,
+    st_names: tuple[str, ...] = ("ST甲", "正常乙"),
+    with_stock_basic: bool = True,
+    with_namechange: bool = True,
+) -> tuple[Path, Path]:
+    market = tmp_path / "market_data"
+    market.mkdir(parents=True, exist_ok=True)
+    if with_stock_basic:
+        _write_parquet(
+            market / "metadata" / "stock_basic.parquet",
+            [
+                {
+                    "ts_code": "000001.SZ",
+                    "list_date": "20000101",
+                    "delist_date": None,
+                    "list_status": "L",
+                }
+            ],
+            schema=_STOCK_BASIC_FULL_SCHEMA,
+        )
+    if with_namechange:
+        _write_parquet(
+            market / "namechange" / "2024.parquet",
+            [
+                {
+                    "ts_code": "000001.SZ",
+                    "name": name,
+                    "start_date": "20240101",
+                    "end_date": "",
+                }
+                for name in st_names
+            ],
+            schema=_NAMECHANGE_SCHEMA,
+        )
+    run_dir = tmp_path / "run_1"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"st_source": "namechange", "st_pairs_count": 0} if report is None else report
+    (run_dir / "data_quality_report.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    return run_dir, market
+
+
+class TestCheck1PitStData:
+    def test_positive_pass_and_evidence(self, tmp_path):
+        run_dir, market = _mk_check1_fixture(tmp_path)
+        res = TOOL.check_1(run_dir, market)
+        assert res["status"] == "PASS", res["reason"]
+        assert set(res["evidence"]) == {
+            "st_source",
+            "st_pairs_count",
+            "namechange_st_rows",
+            "stock_basic_columns",
+        }
+        assert res["evidence"]["st_source"] == "namechange"
+        assert res["evidence"]["namechange_st_rows"] == 1
+        assert "list_status" in res["evidence"]["stock_basic_columns"]
+
+    @pytest.mark.parametrize(
+        "report",
+        [
+            {"st_pairs_count": 0},
+            {"st_source": "other", "st_pairs_count": 0},
+            {"st_source": "namechange", "st_pairs_count": -1},
+            {"st_source": "namechange", "st_pairs_count": True},
+        ],
+    )
+    def test_negative_bad_st_report_fails(self, tmp_path, report):
+        run_dir, market = _mk_check1_fixture(tmp_path, report=report)
+        res = TOOL.check_1(run_dir, market)
+        assert res["status"] == "FAIL"
+        assert "st_" in res["reason"]
+
+    def test_negative_no_st_rows_fails(self, tmp_path):
+        run_dir, market = _mk_check1_fixture(tmp_path, st_names=("正常甲", "正常乙"))
+        res = TOOL.check_1(run_dir, market)
+        assert res["status"] == "FAIL"
+        assert "PIT ST 历史无源" in res["reason"]
+
+    def test_missing_stock_basic_unknown(self, tmp_path):
+        run_dir, market = _mk_check1_fixture(tmp_path, with_stock_basic=False)
+        res = TOOL.check_1(run_dir, market)
+        assert res["status"] == "UNKNOWN"
+
+    def test_missing_namechange_unknown(self, tmp_path):
+        run_dir, market = _mk_check1_fixture(tmp_path, with_namechange=False)
+        res = TOOL.check_1(run_dir, market)
+        assert res["status"] == "UNKNOWN"
+
+    def test_no_run_unknown(self):
+        res = TOOL.check_1(None, Path("unused"))
+        assert res["status"] == "UNKNOWN"
+        assert res["reason"] == "no --run"
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 新增：#3 数据层复权字段命名守卫
+# ═════════════════════════════════════════════════════════════
+_PRICE_NOMINAL = ("ts_code", "trade_date", "open", "high", "low", "close", "pre_close")
+_FACTOR_COLUMNS = ("ts_code", "trade_date", "adj_factor")
+
+
+def _mk_check3_fixture(
+    tmp_path: Path,
+    *,
+    extra_columns: dict[str, list[str]] | None = None,
+    skip_factor: str | None = None,
+    drop_column: tuple[str, str] | None = None,
+) -> Path:
+    market = tmp_path / "market_data"
+    for table in ("daily", "fund_daily", "index_daily"):
+        cols = list(_PRICE_NOMINAL)
+        if drop_column is not None and drop_column[0] == table:
+            cols = [c for c in cols if c != drop_column[1]]
+        cols.extend((extra_columns or {}).get(table, []))
+        _write_parquet(
+            market / table / "2024.parquet", [], schema=pa.schema([(c, pa.string()) for c in cols])
+        )
+    for table in ("adj_factor", "fund_adj"):
+        if table == skip_factor:
+            continue
+        _write_parquet(
+            market / table / "2024.parquet",
+            [],
+            schema=pa.schema([(c, pa.string()) for c in _FACTOR_COLUMNS]),
+        )
+    return market
+
+
+class TestCheck3AdjustedColumnGuard:
+    def test_positive_pass_and_evidence(self, tmp_path):
+        market = _mk_check3_fixture(tmp_path)
+        res = TOOL.check_3(market)
+        assert res["status"] == "PASS", res["reason"]
+        assert set(res["evidence"]) == {"tables_checked", "forbidden_hits", "factor_tables"}
+        assert res["evidence"]["tables_checked"] == ["daily", "fund_daily", "index_daily"]
+        assert res["evidence"]["forbidden_hits"] == []
+        assert res["evidence"]["factor_tables"] == ["adj_factor", "fund_adj"]
+
+    @pytest.mark.parametrize("bad_col", ["close_qfq", "close_fwd", "adj_close", "adjusted_close"])
+    def test_negative_forbidden_adjusted_column_fails(self, tmp_path, bad_col):
+        market = _mk_check3_fixture(tmp_path, extra_columns={"daily": [bad_col]})
+        res = TOOL.check_3(market)
+        assert res["status"] == "FAIL"
+        assert res["evidence"]["forbidden_hits"][0]["table"] == "daily"
+        assert res["evidence"]["forbidden_hits"][0]["column"] == bad_col
+        assert "禁止落库调整后/前复权价格列" in res["reason"]
+
+    def test_missing_factor_table_unknown(self, tmp_path):
+        market = _mk_check3_fixture(tmp_path, skip_factor="adj_factor")
+        res = TOOL.check_3(market)
+        assert res["status"] == "UNKNOWN"
+        assert "adj_factor" in res["reason"]
+
+    def test_missing_nominal_column_unknown(self, tmp_path):
+        market = _mk_check3_fixture(tmp_path, drop_column=("index_daily", "pre_close"))
+        res = TOOL.check_3(market)
+        assert res["status"] == "UNKNOWN"
+        assert "pre_close" in res["reason"]
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 新增：#4 研究代码 report_date 静态守卫
+# ═════════════════════════════════════════════════════════════
+class TestCheck4ReportDateGuard:
+    def _manifest(self, paths: list[str]) -> dict:
+        return {"config_effective": {"run": {"strategy_paths": paths}}}
+
+    def test_positive_ann_date_pass(self, tmp_path):
+        d = tmp_path / "strat"
+        d.mkdir()
+        (d / "s_ok.py").write_text(
+            "def f(df, fin):\n    return df.merge(fin, on='ann_date')\n", encoding="utf-8"
+        )
+        res = TOOL.check_4(tmp_path, self._manifest([str(d)]))
+        assert res["status"] == "PASS", res["reason"]
+        assert res["evidence"]["n_hits"] == 0
+        assert res["evidence"]["files_scanned"] >= 1
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "def f(df, x):\n    return df.merge(x, on='report_date')\n",
+            "def f(df):\n    return df['report_date']\n",
+            "def f(df):\n    return df.report_date\n",
+            "def f(report_date):\n    return report_date\n",
+            "def f(df, x):\n    return df.merge(x, report_date='20240101')\n",
+        ],
+    )
+    def test_negative_report_date_patterns_fail(self, tmp_path, code):
+        d = tmp_path / "strat"
+        d.mkdir()
+        (d / "s_bad.py").write_text(code, encoding="utf-8")
+        res = TOOL.check_4(tmp_path, self._manifest([str(d)]))
+        assert res["status"] == "FAIL"
+        assert res["evidence"]["n_hits"] >= 1
+        assert res["evidence"]["samples"][0]["file"] == "s_bad.py"
+        assert "禁止 report_date" in res["reason"]
+
+    def test_syntax_error_recorded_not_fail(self, tmp_path):
+        d = tmp_path / "strat"
+        d.mkdir()
+        (d / "s_broken.py").write_text("def f(:\n    pass\n", encoding="utf-8")
+        res = TOOL.check_4(tmp_path, self._manifest([str(d)]))
+        assert res["status"] == "PASS"
+        assert res["evidence"]["parse_errors"]
+        assert res["evidence"]["n_hits"] == 0
+
+    def test_no_run_unknown(self):
+        res = TOOL.check_4(None, None)
+        assert res["status"] == "UNKNOWN"
+        assert res["reason"] == "no --run"
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 新增：#8 可交易池/限价质检披露
+# ═════════════════════════════════════════════════════════════
+_CLAUSE_KEYS = (
+    "missing_prev_row",
+    "ipo_anchor",
+    "bse_segment",
+    "neeq_period",
+    "delisting_period",
+)
+
+
+def _dq_payload() -> dict:
+    return {
+        "ok": True,
+        "rules": [
+            {"rule": "CC-1", "ok": True, "findings": []},
+            {"rule": "CC-2", "ok": True, "findings": []},
+            {"rule": "CC-3", "ok": True, "findings": []},
+            {
+                "rule": "CC-5",
+                "ok": True,
+                "findings": [{"rule": "CC-5-NP", "n": 2}],
+            },
+        ],
+        "extra": {
+            "full_day_suspensions": 0,
+            "clauses": {key: {"n": 0} for key in _CLAUSE_KEYS},
+        },
+    }
+
+
+def _mk_check8_run(tmp_path: Path, payload: dict | None) -> Path:
+    run_dir = tmp_path / "run_8"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if payload is not None:
+        (run_dir / "data_quality_report.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+    return run_dir
+
+
+class TestCheck8QualityDisclosure:
+    def test_positive_pass_and_evidence(self, tmp_path):
+        run_dir = _mk_check8_run(tmp_path, _dq_payload())
+        res = TOOL.check_8(run_dir)
+        assert res["status"] == "PASS", res["reason"]
+        assert set(res["evidence"]) == {
+            "ok",
+            "rules_checked",
+            "cc5_np_findings",
+            "full_day_suspensions",
+            "clauses_present",
+        }
+        assert res["evidence"]["ok"] is True
+        assert res["evidence"]["rules_checked"] == ["CC-1", "CC-2", "CC-3", "CC-5"]
+        assert res["evidence"]["cc5_np_findings"] == 1
+        assert res["evidence"]["full_day_suspensions"] == 0
+        assert len(res["evidence"]["clauses_present"]) == 5
+
+    def test_negative_ok_false_fails(self, tmp_path):
+        payload = _dq_payload()
+        payload["ok"] = False
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+
+    def test_negative_missing_cc5_fails(self, tmp_path):
+        payload = _dq_payload()
+        payload["rules"] = [r for r in payload["rules"] if r["rule"] != "CC-5"]
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+        assert "CC-5" in res["reason"]
+
+    def test_negative_cc5_blocking_finding_fails(self, tmp_path):
+        payload = _dq_payload()
+        payload["rules"][3]["findings"].append({"rule": "CC-5-LIMIT", "n": 1})
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+        assert "阻断 finding" in res["reason"]
+
+    def test_negative_missing_full_day_suspensions_fails(self, tmp_path):
+        payload = _dq_payload()
+        del payload["extra"]["full_day_suspensions"]
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+        assert "full_day_suspensions" in res["reason"]
+
+    def test_negative_missing_clause_fails(self, tmp_path):
+        payload = _dq_payload()
+        del payload["extra"]["clauses"]["neeq_period"]
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+        assert "neeq_period" in res["reason"]
+
+    def test_negative_bool_full_day_suspensions_fails(self, tmp_path):
+        payload = _dq_payload()
+        payload["extra"]["full_day_suspensions"] = True
+        res = TOOL.check_8(_mk_check8_run(tmp_path, payload))
+        assert res["status"] == "FAIL"
+
+    def test_missing_report_fails(self, tmp_path):
+        res = TOOL.check_8(_mk_check8_run(tmp_path, None))
+        assert res["status"] == "FAIL"
+
+    def test_no_run_unknown(self):
+        res = TOOL.check_8(None)
+        assert res["status"] == "UNKNOWN"
+        assert res["reason"] == "no --run"
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 新增：#17 run 级 data_version + 表级指纹强制断言
+# ═════════════════════════════════════════════════════════════
+def _dv_manifest() -> dict:
+    return {
+        "data_version": {
+            "anchor_date": "20261130",
+            "content_hash": "sha256:0123456789abcdef",
+            "tables": ["daily", "adj_factor"],
+            "tables_detail": {
+                "daily": {
+                    "table": "daily",
+                    "row_count": 100,
+                    "sample_hash": "a" * 16,
+                    "fingerprint_version": 2,
+                },
+                "adj_factor": {
+                    "table": "adj_factor",
+                    "row_count": 50,
+                    "sample_hash": "0123456789abcdef",
+                    "fingerprint_version": 2,
+                },
+            },
+        }
+    }
+
+
+def _mk_check17_run(tmp_path: Path, manifest: dict | None) -> Path:
+    run_dir = tmp_path / "run_17"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if manifest is not None:
+        (run_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+    return run_dir
+
+
+class TestCheck17DataVersionFingerprint:
+    def test_positive_pass_and_evidence(self, tmp_path):
+        run_dir = _mk_check17_run(tmp_path, _dv_manifest())
+        res = TOOL.check_17(run_dir)
+        assert res["status"] == "PASS", res["reason"]
+        assert set(res["evidence"]) == {"anchor_date", "content_hash", "n_tables", "tables"}
+        assert res["evidence"]["anchor_date"] == "20261130"
+        assert res["evidence"]["n_tables"] == 2
+        assert res["evidence"]["tables"] == ["daily", "adj_factor"]
+
+    def test_negative_missing_data_version_fails(self, tmp_path):
+        res = TOOL.check_17(_mk_check17_run(tmp_path, {"run_id": "r"}))
+        assert res["status"] == "FAIL"
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda m: m["data_version"].update({"tables": []}),
+            lambda m: m["data_version"].update({"tables_detail": {}}),
+            lambda m: m["data_version"]["tables_detail"]["daily"].update({"row_count": 0}),
+            lambda m: m["data_version"]["tables_detail"]["daily"].update({"sample_hash": "short"}),
+            lambda m: m["data_version"]["tables_detail"]["daily"].update(
+                {"fingerprint_version": 1}
+            ),
+            lambda m: m["data_version"]["tables_detail"]["daily"].update({"table": "other"}),
+            lambda m: m["data_version"].update({"anchor_date": "2026-11-30"}),
+            lambda m: m["data_version"].update({"content_hash": "md5:abc"}),
+        ],
+    )
+    def test_negative_violations_fail(self, tmp_path, mutate):
+        manifest = _dv_manifest()
+        mutate(manifest)
+        res = TOOL.check_17(_mk_check17_run(tmp_path, manifest))
+        assert res["status"] == "FAIL"
+
+    def test_missing_manifest_file_fails(self, tmp_path):
+        res = TOOL.check_17(_mk_check17_run(tmp_path, None))
+        assert res["status"] == "FAIL"
+
+    def test_no_run_unknown(self):
+        res = TOOL.check_17(None)
+        assert res["status"] == "UNKNOWN"
+        assert res["reason"] == "no --run"
+
+
+# ═════════════════════════════════════════════════════════════
+# C3 工具级：15 项 ID / 无 --run 6 项 UNKNOWN / 排序 / NF5 清理
+# ═════════════════════════════════════════════════════════════
+class TestC3ToolWiring:
+    def test_assertion_ids_and_meta_15(self):
+        assert TOOL.ASSERTION_IDS == (
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "8",
+            "9",
+            "10",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+        )
+        assert len(TOOL.ASSERTION_IDS) == 15
+        assert len(TOOL.ALL_IDS) == 18
+        for cid in ("1", "3", "4", "8", "17"):
+            assert cid in TOOL._META and TOOL._META[cid][1]
+
+    def test_only_parses_new_ids(self):
+        assert TOOL._parse_only("1,3,4,8,17") == ["1", "3", "4", "8", "17"]
+        with pytest.raises(TOOL.AssertionConfigError):
+            TOOL._parse_only("1,bogus")
+
+    def test_without_run_six_run_scope_unknown(self, tmp_path):
+        data_root = _mk_market(tmp_path)
+        payload = TOOL.run_checks(
+            data_root=data_root, as_of="20240430", only=["1", "4", "5", "8", "9", "17"]
+        )
+        assert payload["summary"]["n_unknown"] == 6
+        assert payload["summary"]["n_pass"] == 0 and payload["summary"]["n_fail"] == 0
+        for res in payload["results"]:
+            assert res["status"] == "UNKNOWN" and res["reason"] == "no --run"
+
+    def test_results_order_with_new_ids(self, tmp_path):
+        data_root = _mk_market(tmp_path)
+        payload = TOOL.run_checks(
+            data_root=data_root, as_of="20240430", only=["17", "8", "4", "3", "1"]
+        )
+        assert [r["id"] for r in payload["results"]] == ["1", "3", "4", "8", "17"]
+
+    def test_nf5_exceptions_file_cleared(self):
+        payload = json.loads(TOOL._EXCEPTIONS_PATH.read_text(encoding="utf-8"))
+        assert payload == {"schema_version": "data_assertions_exceptions.v1", "entries": []}
+        loaded = TOOL._load_assertion_exceptions("20261220")
+        assert loaded["entries"] == []
+        assert loaded["effective"] == [] and loaded["expired"] == []
