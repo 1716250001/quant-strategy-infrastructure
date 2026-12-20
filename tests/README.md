@@ -48,6 +48,12 @@
 | `test_risk_model_package.py` | 独立子包 import 无副作用、CLI 契约（含 run-b3b/report）、依赖红线 AST 扫描、无墙钟（12 例，T8） |
 | `test_risk_model_c3.py` | δ 收缩公式/允许值、C3 预注册常量、`ratio_stats`/`stable_pass_verdict`/`last_td`/种子派生、报告确定性渲染与缺失输入（8 例，T3） |
 
+### 静默失败治理（REQ-20261215-02）
+| 文件 | 守卫内容 |
+|---|---|
+| `test_verify_landed_single.py` | `codes_from_store` single 分支（`ts_code`/`index_code`/无码 `[]`/多文件并集）、`_codes_from_year_files` 损坏文件 stderr 告警、`verify_landed --root` rc 0/1/2 与 `--json` 键（U1–U6，含 `slow` 真实只读 `index_weight`） |
+| `test_scan_dup_dates.py` | 只读冲突日扫描：冲突日/冲突列（null vs 值）/整行重复、缺表·损坏·缺 `date` 列 rc=2 不写回执、运行前后 fixture 只读不变（V1–V3） |
+
 ## 运行方式
 
 ```bash

@@ -116,6 +116,13 @@ META_SOURCE = {
     "hk_hold": ("hk_basic.parquet", "ts_code", None),
 }
 
+# single 布局下的代码列映射（未列出的表默认 ts_code；无代码列的表返回 []）
+SINGLE_CODE_COL = {
+    "index_weight": "index_code",
+    "index_classify": "index_code",
+    "index_member_hist": "index_code",
+}
+
 # 「在市」判定列（不同元数据表列名不同）
 LISTED_COL = {
     "stock_basic.parquet": ("list_status", "L"),
@@ -445,6 +452,43 @@ def _list_codes_uncached(table, listed_only=False, root=None):
     return sorted(md[code_col].dropna().unique().tolist())
 
 
+def single_code_col(table):
+    """single 布局下的代码列名（SINGLE_CODE_COL 映射，默认 ts_code）。"""
+    return SINGLE_CODE_COL.get(table, "ts_code")
+
+
+def has_code_column(table, root=None):
+    """single 布局：任一 parquet 文件是否含目标代码列（只读 schema，不读数据）。"""
+    col = single_code_col(table)
+    d = table_dir(table, root)
+    for f in list_parquet_files(d):
+        if col in pq.read_schema(os.path.join(d, f)).names:
+            return True
+    return False
+
+
+def _codes_from_single_files(table, root=None):
+    """single 布局：遍历目录 parquet，按目标代码列提取去重排序码集。
+
+    目标列不存在于任何文件 → 返回 []（不抛错，宏观/日历等无码表既有行为不变）；
+    任一文件读取失败 → stderr [WARN] 并抛出，不得静默当空集。
+    """
+    col = single_code_col(table)
+    d = table_dir(table, root)
+    codes = set()
+    for f in list_parquet_files(d):
+        path = os.path.join(d, f)
+        try:
+            if col not in pq.read_schema(path).names:
+                continue
+            s = pd.read_parquet(path, columns=[col])[col]
+            codes.update(s.dropna().unique().tolist())
+        except Exception as exc:
+            print(f"[WARN] 读取 {path} 失败: {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise
+    return sorted(codes)
+
+
 def _codes_from_year_files(table, listed_only=False, root=None):
     """兜底：从年度文件里提取 ts_code 唯一值（只读该列，较快）"""
     codes = set()
@@ -452,8 +496,11 @@ def _codes_from_year_files(table, listed_only=False, root=None):
         try:
             s = pd.read_parquet(path, columns=["ts_code"])["ts_code"]
             codes.update(s.dropna().unique().tolist())
-        except Exception:
-            pass
+        except Exception as exc:
+            print(
+                f"[WARN] 读取年度文件失败 {path}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
     return sorted(codes)
 
 
@@ -479,6 +526,8 @@ def codes_from_store(table, root=None):
         codes = []
     elif layout == "by_code":
         codes = sorted(f[:-8] for f in list_parquet_files(table_dir(table, root)))
+    elif layout == "single":
+        codes = _codes_from_single_files(table, root=root)
     else:
         codes = _codes_from_year_files(table, root=root)
 
@@ -1040,9 +1089,9 @@ class IndustryMatch(NamedTuple):
     end: str
     index_code: str
     industry_name: str
-    name_src: str    # "SW2014" | "SW2021"
-    n_active: int    # 当日活跃区间条数（≥1）
-    rule: str        # "single" 或消歧步骤以 "+" 连接（如 "prefer_sw2014_closed"）
+    name_src: str  # "SW2014" | "SW2021"
+    n_active: int  # 当日活跃区间条数（≥1）
+    rule: str  # "single" 或消歧步骤以 "+" 连接（如 "prefer_sw2014_closed"）
 
 
 _INDUSTRY_HIST_COLUMNS = (
@@ -1163,9 +1212,7 @@ def read_industry_pit(code, end, *, root=None):
         cand = list(active)
         steps = []
         if end < INDUSTRY_PIT_SWITCH_DATE:
-            sub = [
-                e for e in cand if e[2] is not None and e[2] <= INDUSTRY_PIT_SW2014_OUT_MAX
-            ]
+            sub = [e for e in cand if e[2] is not None and e[2] <= INDUSTRY_PIT_SW2014_OUT_MAX]
             if 0 < len(sub) < len(cand):
                 cand = sub
                 steps.append("prefer_sw2014_closed")
@@ -1190,9 +1237,7 @@ def read_industry_pit(code, end, *, root=None):
             )
         rule = "+".join(steps)
 
-    order = (
-        ("SW2014", "SW2021") if end < INDUSTRY_PIT_SWITCH_DATE else ("SW2021", "SW2014")
-    )
+    order = ("SW2014", "SW2021") if end < INDUSTRY_PIT_SWITCH_DATE else ("SW2021", "SW2014")
     industry_name = None
     name_src = None
     for src in order:
@@ -1250,9 +1295,7 @@ def _read_year_pit_tables(table, tdir, years, read_cols, sym, start_date, as_of)
             raise PITDataIntegrityError(
                 f"{table} PIT 读取失败：年分区 {year} 缺列 {missing}（{p}）"
             )
-        frames.append(
-            pd.read_parquet(p, columns=read_cols, filters=[("ts_code", "==", sym)])
-        )
+        frames.append(pd.read_parquet(p, columns=read_cols, filters=[("ts_code", "==", sym)]))
     if not frames:
         return _empty_pit_frame([c for c in read_cols if c not in ("ts_code", "trade_date")])
     df = pd.concat(frames, ignore_index=True)
@@ -1333,9 +1376,7 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
     tdir = os.path.join(root, "daily_basic")
     read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
     df = _read_year_pit_tables(label, tdir, years, read_cols, sym, start_date, as_of)
-    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(
-        drop=True
-    )
+    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(drop=True)
 
     out = df[["ts_code", "trade_date"]].copy()
     out["available_at"] = df["trade_date"].astype("string")
@@ -1388,9 +1429,7 @@ def read_moneyflow_pit(code, as_of, fields=None, *, start_date=None, root=None):
     else:
         _validate_ymd(start_date, "start_date")
         if start_date > as_of:
-            raise ValueError(
-                f"read_moneyflow_pit: start_date={start_date} 不得晚于 as_of={as_of}"
-            )
+            raise ValueError(f"read_moneyflow_pit: start_date={start_date} 不得晚于 as_of={as_of}")
     root = root or MARKET_DATA_DIR
 
     sym = code.strip()
@@ -1400,9 +1439,7 @@ def read_moneyflow_pit(code, as_of, fields=None, *, start_date=None, root=None):
     tdir = os.path.join(root, "moneyflow")
     read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
     df = _read_year_pit_tables(label, tdir, years, read_cols, sym, start_date, as_of)
-    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(
-        drop=True
-    )
+    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(drop=True)
 
     out = df[["ts_code", "trade_date"]].copy()
     out["available_at"] = df["trade_date"].astype("string")

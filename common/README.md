@@ -14,7 +14,7 @@
 | --- | --- |
 | `__init__.py` | 仅包说明与导入约定，不 re-export 符号，避免隐式依赖 |
 | `paths.py` | 全项目路径唯一解析入口：从 `config` 取各目录，派生 `REPORT_DIR`/`DIVERGENCE_DIR`；提供 `ensure_dir`/`compact_date`/`pretty_date`/`data_file`/`report_file` |
-| `reader.py` | 布局无关读取层：`detect_layout`/`list_codes`/`codes_from_store`/`iter_year_files`/`read_code`/`read_range`，带布局与代码清单缓存 |
+| `reader.py` | 布局无关读取层：`detect_layout`/`list_codes`/`codes_from_store`/`iter_year_files`/`read_code`/`read_range`，带布局与代码清单缓存；`codes_from_store` 支持 single（`SINGLE_CODE_COL` 映射，默认 `ts_code`；遍历目录 parquet 取并集；无码表返回 `[]`；读失败 stderr 并抛出） |
 | `parquet_store.py` | 落盘层：`merge_append`/`upsert_grouped`（按标的增量去重）、`upsert_by_year`（按年分区）、`migrate_to_year_partitions`、`YearBatchWriter`（攒批落盘）、原子写与 schema 对齐 |
 | `calendar.py` | 交易日历唯一入口：`load_trade_cal`/`open_dates`/`prev_trade_dates`，读 `metadata/trade_cal.parquet` |
 | `codes.py` | 证券代码转换：`etf_to_ts_code`/`stock_to_ts_code`/`to_secid`/`to_sina_symbol` |

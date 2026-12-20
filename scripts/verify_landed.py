@@ -14,8 +14,9 @@
 ----
     python scripts/verify_landed.py --table cb_issue --codes-file _scratch/c.txt
     python scripts/verify_landed.py --table fund_share --codes-file c.txt --json
+    python scripts/verify_landed.py --table index_weight --codes-file c.txt --root D:\\全量数据\\market_data
 
-退出码：0=全部落盘 / 1=有码未落盘 / 2=参数或环境错误
+退出码：0=全部落盘 / 1=有码未落盘 / 2=参数或环境错误（清单缺失、表不存在、single 无代码列、读取异常）
 """
 
 import argparse
@@ -34,6 +35,7 @@ def main():
     ap.add_argument("--table", required=True)
     ap.add_argument("--codes-file", required=True)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--root", default=None, help="库根，默认 config.MARKET_DATA_DIR")
     a = ap.parse_args()
 
     if not os.path.isfile(a.codes_file):
@@ -48,9 +50,17 @@ def main():
     from common import reader  # 延迟导入，避免 --help 也走重依赖
     from config import MARKET_DATA_DIR
 
+    root = a.root or MARKET_DATA_DIR
     reader.clear_cache(a.table)
     try:
-        present = set(reader.codes_from_store(a.table, root=MARKET_DATA_DIR))
+        layout = reader.detect_layout(a.table, root=root)
+        if layout == "none":
+            print(f"[FATAL] 表不存在或无 parquet: {a.table} @ {root}", file=sys.stderr)
+            return 2
+        if layout == "single" and not reader.has_code_column(a.table, root=root):
+            print(f"[FATAL] 表无代码列，不能按码校验: {a.table} @ {root}", file=sys.stderr)
+            return 2
+        present = set(reader.codes_from_store(a.table, root=root))
     except Exception as exc:
         print(f"[FATAL] 读库内码集失败: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
