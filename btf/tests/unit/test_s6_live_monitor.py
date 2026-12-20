@@ -64,6 +64,17 @@ def _signed_payload() -> dict:
     return payload
 
 
+def _unsigned_payload() -> dict:
+    """合成未签认变体：从默认 deepcopy 回退 approver 占位 / expiry=null / version=1 / 原 1 条。"""
+    payload = copy.deepcopy(_default_payload())
+    for rule in payload["rules"]:
+        rule["approver"] = "风控负责人（待确认）"
+        rule["expiry"] = None
+        rule["version"] = 1
+        rule["change_log"] = rule["change_log"][:1]
+    return payload
+
+
 def _patch_config_dir(monkeypatch, tmp_path: Path, payload: dict | None = None) -> Path:
     (tmp_path / "thresholds.v1.json").write_text(
         DEFAULT_JSON.read_text(encoding="utf-8"), encoding="utf-8"
@@ -302,7 +313,7 @@ class TestDryRun:
         assert live["disclaimer"] == EXPECTED_DISCLAIMER
         cfg = load_thresholds(as_of=AS_OF)
         gov = TOOL.s6_governance.evaluate_governance(cfg)
-        assert live["governance"]["passed"] is False
+        assert live["governance"]["passed"] is gov["passed"]
         assert live["governance"]["violations_count"] == len(gov["violations"])
         assert len(live["governance"]["violations"]) <= 10
         assert live["governance"]["violations"] == gov["violations"][:10]
@@ -325,7 +336,7 @@ class TestDryRun:
         assert [row["seq"] for row in audit] == list(range(1, len(audit) + 1))
         assert audit[0]["event"] == "EVALUATION"
         assert audit[0]["mode"] == "dry_run"
-        assert audit[0]["governance_passed"] is False
+        assert audit[0]["governance_passed"] is gov["passed"]
         assert any(row["event"] == "ALERT" and row["code"] == "SINGLE_WEIGHT" for row in audit)
         assert not any(row["event"] == "PAPER_DRYRUN" for row in audit)
         text = live_file.read_text(encoding="utf-8")
@@ -383,7 +394,12 @@ class TestDryRun:
 
 
 class TestPaperMode:
-    def test_paper_blocked_by_unsigned_thresholds_zero_writes(self, tmp_path, capsys):
+    def test_paper_blocked_by_unsigned_thresholds_zero_writes(self, tmp_path, monkeypatch, capsys):
+        _patch_config_dir(monkeypatch, tmp_path)
+        unsigned = tmp_path / "thresholds_unsigned.json"
+        unsigned.write_text(
+            json.dumps(_unsigned_payload(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         run_dir = _make_run(tmp_path / "run")
         out_dir = tmp_path / "out_paper"
         rc = TOOL.main(
@@ -394,6 +410,8 @@ class TestPaperMode:
                 str(out_dir),
                 "--as-of",
                 AS_OF,
+                "--thresholds",
+                str(unsigned),
                 "--mode",
                 "paper",
             ]

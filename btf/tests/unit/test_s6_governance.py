@@ -58,6 +58,17 @@ def _signed_payload() -> dict:
     return payload
 
 
+def _unsigned_payload() -> dict:
+    """合成未签认变体：从默认 deepcopy 回退 approver 占位 / expiry=null / version=1 / 原 1 条。"""
+    payload = copy.deepcopy(_default_payload())
+    for rule in payload["rules"]:
+        rule["approver"] = "风控负责人（待确认）"
+        rule["expiry"] = None
+        rule["version"] = 1
+        rule["change_log"] = rule["change_log"][:1]
+    return payload
+
+
 def _write_variant(tmp_path: Path, payload: dict, name: str = "thresholds_test.json") -> Path:
     path = tmp_path / name
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -108,7 +119,7 @@ class TestSignedPasses:
         }
         assert payload["schema_version"] == "governance.v1"
         assert payload["as_of"] == AS_OF
-        assert payload["file_version"] == 1
+        assert payload["file_version"] == 2
         assert payload["rules_total"] == 14
         assert payload["thresholds_file_sha256"].startswith("sha256:")
         assert payload["violations"] == []
@@ -176,7 +187,29 @@ class TestViolationDetection:
 
     def test_default_file_violations_recomputed_not_hardcoded(self, capsys):
         cfg = load_thresholds(as_of=AS_OF)
+        recomputed = TOOL.evaluate_governance(cfg)
+        assert recomputed["passed"] is True
+        assert recomputed["violations"] == []
         rc = TOOL.main(["--as-of", AS_OF, "--json"])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["passed"] is True
+        assert out["violations"] == []
+        assert out["violations"] == recomputed["violations"]
+        assert out["violation_counts"] == {
+            "APPROVER_UNSIGNED": 0,
+            "EXPIRY_MISSING": 0,
+            "EXPIRY_PASSED": 0,
+        }
+        assert _expected_violations(cfg) == []
+
+    def test_unsigned_variant_violations_recomputed_not_hardcoded(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        _patch_config_dir(monkeypatch, tmp_path)
+        path = _write_variant(tmp_path, _unsigned_payload(), name="thresholds_unsigned.json")
+        cfg = load_thresholds(path, as_of=AS_OF)
+        rc = TOOL.main(["--thresholds", str(path), "--as-of", AS_OF, "--json"])
         assert rc == 1
         out = json.loads(capsys.readouterr().out)
         assert out["passed"] is False

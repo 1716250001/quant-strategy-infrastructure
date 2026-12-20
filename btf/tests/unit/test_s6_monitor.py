@@ -351,13 +351,13 @@ class TestThresholdsMeta:
         meta = payload["thresholds_meta"]
         cfg = load_thresholds(as_of=AS_OF)
         assert meta["schema_version"] == "thresholds.v1"
-        assert meta["file_version"] == 1
+        assert meta["file_version"] == 2
         assert meta["file_sha256"] == cfg.file_sha256
         assert meta["source"] == "default"
         for rule_id, entry in meta["rules"].items():
             assert entry["owner"] == "风控负责人"
-            assert entry["approver"] == "风控负责人（待确认）"
-            assert entry["expiry"] is None
+            assert entry["approver"] == "用户授权（2026-12-20）"
+            assert entry["expiry"] == "2027-03-31"
             assert entry["expired"] is False
             assert entry["severity"] in {"P0", "P1", "P2", "P3"}
             assert entry["action"] in {
@@ -456,6 +456,7 @@ class TestConfigDrivenAlerts:
             lambda p: _rule(p, "L6_total_cost_high").update(
                 {
                     "threshold": 0.5,
+                    "version": 1,
                     "change_log": [{**_rule(p, "L6_total_cost_high")["change_log"][0], "to": 0.5}],
                 }
             ),
@@ -474,12 +475,14 @@ class TestConfigDrivenAlerts:
                 _rule(p, "L6_psr_low").update(
                     {
                         "threshold": 1.01,
+                        "version": 1,
                         "change_log": [{**_rule(p, "L6_psr_low")["change_log"][0], "to": 1.01}],
                     }
                 ),
                 _rule(p, "L6_dsr_low").update(
                     {
                         "threshold": 1.01,
+                        "version": 1,
                         "change_log": [{**_rule(p, "L6_dsr_low")["change_log"][0], "to": 1.01}],
                     }
                 ),
@@ -504,12 +507,14 @@ class TestConfigDrivenAlerts:
                 _rule(p, "L6_psr_low").update(
                     {
                         "threshold": -0.01,
+                        "version": 1,
                         "change_log": [{**_rule(p, "L6_psr_low")["change_log"][0], "to": -0.01}],
                     }
                 ),
                 _rule(p, "L6_dsr_low").update(
                     {
                         "threshold": -0.01,
+                        "version": 1,
                         "change_log": [{**_rule(p, "L6_dsr_low")["change_log"][0], "to": -0.01}],
                     }
                 ),

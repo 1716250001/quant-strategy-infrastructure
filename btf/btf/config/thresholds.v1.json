@@ -1,6 +1,6 @@
 {
   "schema_version": "thresholds.v1",
-  "file_version": 1,
+  "file_version": 2,
   "effective_from": "2026-12-18",
   "rules": [
     {
@@ -14,10 +14,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "数据质量 findings 数超过 0 即告警（P1）",
       "change_log": [
@@ -28,6 +28,14 @@
           "from": null,
           "to": 0,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0,
+          "to": 0,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -42,10 +50,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "拒单率超过 5% 触发节流评估",
       "change_log": [
@@ -56,6 +64,14 @@
           "from": null,
           "to": 0.05,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.05,
+          "to": 0.05,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -70,10 +86,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "拒单率超过 10% 触发 P0 告警",
       "change_log": [
@@ -84,6 +100,14 @@
           "from": null,
           "to": 0.1,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.1,
+          "to": 0.1,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -98,10 +122,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "成交率低于 80% 提示执行质量下降",
       "change_log": [
@@ -112,6 +136,14 @@
           "from": null,
           "to": 0.8,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.8,
+          "to": 0.8,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -126,10 +158,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "单标的权重独立硬上限 20%（不读策略 max_weight；与策略阈值取更严）",
       "change_log": [
@@ -140,6 +172,14 @@
           "from": null,
           "to": 0.2,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.2,
+          "to": 0.2,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ],
       "independent_hard_limit": true
@@ -155,10 +195,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "总敞口/总杠杆超过 1.05 告警",
       "change_log": [
@@ -169,6 +209,14 @@
           "from": null,
           "to": 1.05,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 1.05,
+          "to": 1.05,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -183,10 +231,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "单日亏损超过 3% 告警",
       "change_log": [
@@ -197,6 +245,14 @@
           "from": null,
           "to": -0.03,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": -0.03,
+          "to": -0.03,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -211,10 +267,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "单日亏损超过 5% 触发 P0 告警",
       "change_log": [
@@ -225,6 +281,14 @@
           "from": null,
           "to": -0.05,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": -0.05,
+          "to": -0.05,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -239,10 +303,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "最大回撤超过 8% 软熔断模拟",
       "change_log": [
@@ -253,6 +317,14 @@
           "from": null,
           "to": -0.08,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": -0.08,
+          "to": -0.08,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -267,10 +339,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "最大回撤超过 15% 硬熔断模拟",
       "change_log": [
@@ -281,6 +353,14 @@
           "from": null,
           "to": -0.15,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": -0.15,
+          "to": -0.15,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -295,10 +375,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "滚动 252 日 Sharpe 为负窗口占比超过 30%",
       "change_log": [
@@ -309,6 +389,14 @@
           "from": null,
           "to": 0.3,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.3,
+          "to": 0.3,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -323,10 +411,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "总成本（显性费用+价内滑点）/平均 NAV 超过 5%",
       "change_log": [
@@ -337,6 +425,14 @@
           "from": null,
           "to": 0.05,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.05,
+          "to": 0.05,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -351,10 +447,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "PSR(0) 低于 0.95",
       "change_log": [
@@ -365,6 +461,14 @@
           "from": null,
           "to": 0.95,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.95,
+          "to": 0.95,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     },
@@ -379,10 +483,10 @@
       "enabled": true,
       "owner": "风控负责人",
       "who": "总控路线图 03 v1",
-      "approver": "风控负责人（待确认）",
+      "approver": "用户授权（2026-12-20）",
       "effective_from": "2026-12-18",
-      "expiry": null,
-      "version": 1,
+      "expiry": "2027-03-31",
+      "version": 2,
       "data_gaps": null,
       "why": "DSR(N=5) 低于 0.95",
       "change_log": [
@@ -393,6 +497,14 @@
           "from": null,
           "to": 0.95,
           "why": "B6 阈值治理首版；来源 S6 设计稿/S6 Phase1 回放"
+        },
+        {
+          "at": "2026-12-20",
+          "by": "总控路线图 03（REQ-20261220-02 C1）",
+          "approver": "用户授权（2026-12-20）",
+          "from": 0.95,
+          "to": 0.95,
+          "why": "用户授权豁免人工签认（回执 REQ-20261220-02-C1-20261220）：仅落 approver/expiry 元数据，阈值数值不变"
         }
       ]
     }

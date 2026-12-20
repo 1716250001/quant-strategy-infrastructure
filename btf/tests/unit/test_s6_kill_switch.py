@@ -58,6 +58,25 @@ def _signed_payload() -> dict:
     return payload
 
 
+def _unsigned_payload() -> dict:
+    """合成未签认变体：从默认 deepcopy 回退 approver 占位 / expiry=null / version=1 / 原 1 条。"""
+    payload = copy.deepcopy(_default_payload())
+    for rule in payload["rules"]:
+        rule["approver"] = "风控负责人（待确认）"
+        rule["expiry"] = None
+        rule["version"] = 1
+        rule["change_log"] = rule["change_log"][:1]
+    return payload
+
+
+def _unsigned_config(tmp_path: Path, monkeypatch) -> None:
+    """显式未签认默认配置：写 tmp thresholds.v1.json 并注入 _CONFIG_DIR。"""
+    (tmp_path / "thresholds.v1.json").write_text(
+        json.dumps(_unsigned_payload(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    monkeypatch.setattr(thr_mod, "_CONFIG_DIR", tmp_path)
+
+
 def _signed_config(tmp_path: Path, monkeypatch) -> Path:
     (tmp_path / "thresholds.v1.json").write_text(
         DEFAULT_JSON.read_text(encoding="utf-8"), encoding="utf-8"
@@ -192,7 +211,8 @@ class TestStatusAndArm:
         assert "DISABLED" in capsys.readouterr().out
         assert not state_dir.exists()
 
-    def test_arm_unsigned_governance_blocks_zero_writes(self, tmp_path, capsys):
+    def test_arm_unsigned_governance_blocks_zero_writes(self, tmp_path, monkeypatch, capsys):
+        _unsigned_config(tmp_path, monkeypatch)
         state_dir = tmp_path / "ks"
         rc = TOOL.main(["--state-dir", str(state_dir), "--as-of", AS_OF, "arm"])
         assert rc == 1

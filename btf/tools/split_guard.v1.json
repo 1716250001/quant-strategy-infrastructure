@@ -1,0 +1,14 @@
+{
+  "schema_version": "split_guard.v1",
+  "prereg_ref": {
+    "path": "数据/研究缓存/s4_science/s4_new_line_preregistration.v1.json",
+    "sha256": "a1ddc1251b1d24cd60dcc00d4b7fafea1cfdb74ea00d37c1b4c2654145c03343"
+  },
+  "consumed_gap": {"start": "2026-01-01", "end": "2026-12-31"},
+  "total_range": {"start": "2010-01-01", "end": "2028-12-31"},
+  "segments": {
+    "dev": {"start": "2010-01-01", "end": "2022-12-31"},
+    "val": {"start": "2023-01-01", "end": "2025-12-31"},
+    "future_holdout": {"start": "2027-01-01", "end": "2028-12-31"}
+  }
+}

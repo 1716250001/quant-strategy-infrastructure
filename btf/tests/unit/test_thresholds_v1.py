@@ -79,7 +79,7 @@ class TestDefaultLoad:
     def test_default_14_rules_and_source(self):
         cfg = load_thresholds(as_of=AS_OF)
         assert cfg.schema_version == "thresholds.v1"
-        assert cfg.file_version == 1
+        assert cfg.file_version == 2
         assert cfg.effective_from == "2026-12-18"
         assert cfg.source == "default"
         assert cfg.as_of == AS_OF
@@ -117,10 +117,16 @@ class TestDefaultLoad:
         assert l5.source == "hard_limit"
         assert l5.expired is False and l5.effective is True
         assert l5.owner and l5.approver and l5.who and l5.why
-        assert l5.version == 1 and len(l5.change_log) == 1
+        assert l5.version == 2 and len(l5.change_log) == 2
         entry = l5.change_log[0]
         assert set(entry) == {"at", "by", "approver", "from", "to", "why"}
+        assert entry["approver"] == "风控负责人（待确认）"
         assert entry["from"] is None and entry["to"] == pytest.approx(0.20)
+        latest = l5.change_log[1]
+        assert set(latest) == {"at", "by", "approver", "from", "to", "why"}
+        assert latest["at"] == "2026-12-20"
+        assert latest["approver"] == "用户授权（2026-12-20）"
+        assert latest["from"] == pytest.approx(0.20) and latest["to"] == pytest.approx(0.20)
         other = cfg.rule("L5_gross_p1")
         assert other.source == "thresholds.v1"
         assert other.independent_hard_limit is False
@@ -130,7 +136,7 @@ class TestDefaultLoad:
         meta = cfg.meta()
         assert set(meta) == {"schema_version", "file_version", "file_sha256", "source", "rules"}
         assert meta["schema_version"] == "thresholds.v1"
-        assert meta["file_version"] == 1
+        assert meta["file_version"] == 2
         assert meta["file_sha256"] == cfg.file_sha256
         assert meta["source"] == "default"
         assert set(meta["rules"]) == set(EXPECTED_IDS)
@@ -151,8 +157,8 @@ class TestDefaultLoad:
         for rule_id, entry in meta["rules"].items():
             assert set(entry) == expected_keys, rule_id
             assert entry["owner"] == "风控负责人"
-            assert entry["approver"] == "风控负责人（待确认）"
-            assert entry["expiry"] is None
+            assert entry["approver"] == "用户授权（2026-12-20）"
+            assert entry["expiry"] == "2027-03-31"
             assert entry["expired"] is False
             assert entry["wide_policy_warning"] is False
             assert entry["strategy_value"] is None
@@ -262,8 +268,8 @@ class TestFailLoud:
 
     def test_version_mismatch_change_log(self, monkeypatch, tmp_path):
         payload = _default_payload()
-        _rule(payload, "L2_findings_p1")["version"] = 2
-        with pytest.raises(ConfigError, match="version=2 != len\\(change_log\\)=1"):
+        _rule(payload, "L2_findings_p1")["version"] = 3
+        with pytest.raises(ConfigError, match="version=3 != len\\(change_log\\)=2"):
             _load_variant(monkeypatch, tmp_path, payload)
 
     def test_change_log_at_not_strictly_ascending(self, monkeypatch, tmp_path):

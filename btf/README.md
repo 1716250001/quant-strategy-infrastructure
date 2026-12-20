@@ -537,7 +537,10 @@ N=1**）⇒ #16/#17/#18/#19/#25 FAIL（`n_unavailable`）。
     —— opt-in 治理校验（`governance.v1`）：逐规则 `APPROVER_UNSIGNED`（approver 空/占位词
     待确认/待签认/待定/pending/tbd）、`EXPIRY_MISSING`（expiry=null）、`EXPIRY_PASSED`
     （expiry < as_of）；任一违规 ⇒ `passed=false`/rc=1，阻断 paper 与 arm；`violation_counts`
-    恒含 3 键；缺省不落盘；现状 `thresholds.v1` 14 占位 + 14 null（如实记为违规，不代签）；
+    恒含 3 键；缺省不落盘；现状（2026-12-20 用户授权，回执 `REQ-20261220-02-C1-20261220`）：
+    `thresholds.v1` 14 条 `approver=用户授权（2026-12-20）`、14 条 `expiry=2027-03-31`、规则
+    `version=2`、`change_log` 追加 2026-12-20 条目并保留原条目、阈值数值零变更，默认
+    `s6_governance` rc=0；
   - `python tools/s6_live_monitor.py --run <run_dir> [--out <dir>] [--thresholds <path>]
     [--as-of YYYY-MM-DD] [--mode {dry_run,paper}] [--json]` —— 本地准实时巡检（one-shot）：
     只读 run 产物，评估复用 `s6_monitor.build_monitor`；默认 `dry_run`（无论治理是否通过都
