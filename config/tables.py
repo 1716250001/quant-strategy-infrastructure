@@ -677,6 +677,12 @@ REVISION_POLICY = {
     "income": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
     "balancesheet": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
     "cashflow": "multi_version_by_report_type_and_update_flag_latest_by_ann_date",
+    # REQ-20261221-01：通用写入契约的源表修订策略登记（非财务源表；通道分流不变：
+    # daily_basic / moneyflow 仍走独立 PIT 访问器通道，不落 factor_value）
+    "daily_basic": "single_snapshot_latest_only",
+    "moneyflow": "single_snapshot_latest_only",
+    "forecast": "multi_version_by_update_flag_latest_by_ann_date",
+    "express": "multi_version_by_update_flag_latest_by_ann_date",
 }
 
 #: 负滞后 known_exception：与 S2 manifest L200-225 逐位一致，恰 3 行；仅追加。
@@ -774,3 +780,29 @@ SNAPSHOT_ONLY_TABLES = ("index_member_all",)
 #: `share_float`：687 万行中 668 万「首发战略配售」、float_ratio 中位 0.0001、
 #: 最大 14,846%（S2 解禁事件已禁用）；读取路径禁止/拦截，清洗另立单；原补数配置保留不动。
 DEPRECATED_TABLES = ("share_float",)
+
+# ============================================================
+# 7h. factor_value 通用契约与注册表（REQ-20261221-01，2026-12-21）
+# ============================================================
+# 规则枚举：ann_date+1_trading_day = 公告日下一 SSE 开市日（保守近似）；
+#   trade_date_eod = T 日收盘后（available_at == value_dt）；不引入"公告日 T+0"与 ISO/时分秒。
+AVAILABLE_AT_RULES = ("ann_date+1_trading_day", "trade_date_eod")
+FACTOR_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
+FACTOR_VERSION_TEMPLATE = r"^{factor_name}\.v\d+$"
+
+#: 因子注册表（code 侧真源，不得从数据目录扫描反推默认版本）；
+#: version=None 取 default_version（不自动取 max）；"latest" 才读磁盘取数值最大合法版本。
+FACTOR_REGISTRY = {
+    "roe_yearly": {
+        "default_version": "roe_yearly.v1",
+        "available_at_rule": "ann_date+1_trading_day",
+        "source_tables": ("fina_indicator",),
+        "builder": "common.factor_value:build_roe_yearly",
+    },
+    "revenue_yoy": {
+        "default_version": "revenue_yoy.v1",
+        "available_at_rule": "ann_date+1_trading_day",
+        "source_tables": ("income",),
+        "builder": "common.factor_value:build_revenue_yoy",
+    },
+}

@@ -101,6 +101,37 @@ def test_cf2_constants_and_unit_conversion():
     assert fv.REVENUE_YOY_SOURCE_FIELD == config.REVENUE_YOY_SOURCE_FIELD
     assert fv.REVENUE_YOY_FACTOR_VERSION_RE.match(config.REVENUE_YOY_FACTOR_VERSION_DEFAULT)
     assert not fv.REVENUE_YOY_FACTOR_VERSION_RE.match("revenue_yoy.v1x")
+    # REQ-20261221-01（U13）：factor_value 通用契约 registry 双源对拍
+    assert config.AVAILABLE_AT_RULES == ("ann_date+1_trading_day", "trade_date_eod")
+    assert config.AVAILABLE_AT_RULE == config.AVAILABLE_AT_RULES[0]
+    assert config.FACTOR_NAME_PATTERN == r"^[a-z][a-z0-9_]*$"
+    assert config.FACTOR_VERSION_TEMPLATE == r"^{factor_name}\.v\d+$"
+    assert fv.FACTOR_REGISTRY == config.FACTOR_REGISTRY
+    assert fv.AVAILABLE_AT_RULES == config.AVAILABLE_AT_RULES
+    assert set(config.FACTOR_REGISTRY) == {fv.ROE_FACTOR_NAME, fv.REVENUE_YOY_FACTOR_NAME}
+    roe_entry = config.FACTOR_REGISTRY[fv.ROE_FACTOR_NAME]
+    assert roe_entry["default_version"] == fv.ROE_FACTOR_VERSION_DEFAULT
+    assert roe_entry["available_at_rule"] == config.AVAILABLE_AT_RULE
+    assert roe_entry["source_tables"] == ("fina_indicator",)
+    rev_entry = config.FACTOR_REGISTRY[fv.REVENUE_YOY_FACTOR_NAME]
+    assert rev_entry["default_version"] == fv.REVENUE_YOY_FACTOR_VERSION_DEFAULT
+    assert rev_entry["available_at_rule"] == config.AVAILABLE_AT_RULE
+    assert rev_entry["source_tables"] == ("income",)
+    for name, entry in config.FACTOR_REGISTRY.items():
+        assert entry["default_version"].startswith(f"{name}.v")
+        assert entry["available_at_rule"] in config.AVAILABLE_AT_RULES
+        assert set(entry["source_tables"]) <= set(config.REVISION_POLICY)
+    # REQ-20261221-01：REVISION_POLICY 扩 4 表（既有 4 条零改动）
+    assert config.REVISION_POLICY["daily_basic"] == "single_snapshot_latest_only"
+    assert config.REVISION_POLICY["moneyflow"] == "single_snapshot_latest_only"
+    assert (
+        config.REVISION_POLICY["forecast"]
+        == "multi_version_by_update_flag_latest_by_ann_date"
+    )
+    assert (
+        config.REVISION_POLICY["express"]
+        == "multi_version_by_update_flag_latest_by_ann_date"
+    )
 
 
 # ============================================================

@@ -1,6 +1,6 @@
 # tools/research — 研究分析子包（基金池 · 经理画像 · 因子 · 微盘 · 杠杆 · 资金流）
 
-> 事实锚点：2026-11-21 ｜ 模块数：7 ｜ 调用方式：`python main.py <命令>`，或 `python -m tools.research.<模块>`
+> 事实锚点：2026-12-21 ｜ 模块数：9 ｜ 调用方式：`python main.py <命令>`，或 `python -m tools.research.<模块>`
 
 ## 职责
 
@@ -19,6 +19,8 @@
 | `factor_library.py` | 全收益基准＋风格因子加载与 OLS 回归 | `main.py factor-lib` → `load_factors()` |
 | `leverage_monitor.py` | B 口径杠杆热度＋黄/红警戒（只风险维度） | `main.py leverage` → `get_leverage_state()` |
 | `etf_flow.py` | 7 只宽基 ETF 份额变化与 5/20 日申赎估算 | `main.py etf-flow` → `main()` |
+| `build_factor_value.py` | factor_value 构建 CLI（`roe_yearly` / `revenue_yoy`；`--rebuild` / `--as-of`；stdout JSON） | `python -m tools.research.build_factor_value` → `main()` |
+| `validate_factor_value.py` | factor_value 只读校验 CLI（manifest↔磁盘↔契约 15 项 fail-loud；rc 0/1/2） | `python -m tools.research.validate_factor_value` → `main()` |
 
 ## 与 CLI 的对应关系
 
