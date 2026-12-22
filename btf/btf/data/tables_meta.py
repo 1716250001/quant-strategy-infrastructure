@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""24 张核心表元数据登记（05 §9.4 数据字典的数字化）。
+"""26 张核心表元数据登记（05 §9.4 数据字典的数字化）。
 
 口径与架构文档一致（含终审勘误：E3 etf_limit=2019-06-26、E4 moneyflow=2008-01-02）；
 主键/起点与 db_schema.json 快照对齐。单位换算在此声明、由 Feed 落地（1.4 契约）。
@@ -207,6 +207,26 @@ MONEYFLOW = TableMeta(
     ),
     note="个股资金流向；v7.7 买点双条件（MVP，H1）；起点 2008-01-02（终审 E4）",
 )
+#: **T-25 `top_list`**（REQ-20261222-01 W2）：龙虎榜；同 `(ts_code,trade_date)` 多
+#: `reason` 多行，`TopListLoader` 按可加量求和聚合（不 fail-loud）。
+TOP_LIST = TableMeta(
+    name="top_list",
+    layout=Layout.BY_YEAR,
+    date_col="trade_date",
+    start="20080102",
+    pk=("ts_code", "trade_date"),
+    note="龙虎榜；同 (ts_code,trade_date) 多 reason 多行，TopListLoader 按可加量求和聚合",
+)
+#: **T-26 `stk_holdertrade`**（REQ-20261222-01 W3）：股东/高管增减持事件；同
+#: `ts_code+ann_date` 可多行（逻辑键非唯一）；PIT `available_at = ann_date + 1 SSE 交易日`。
+STK_HOLDERTRADE = TableMeta(
+    name="stk_holdertrade",
+    layout=Layout.BY_YEAR,
+    date_col="ann_date",
+    start="19940810",
+    pk=("ts_code", "ann_date"),
+    note="股东/高管增减持；事件多行（同 ts_code+ann_date 可多行，逻辑键非唯一）",
+)
 FINA_INDICATOR = TableMeta(
     name="fina_indicator",
     layout=Layout.BY_YEAR,
@@ -314,9 +334,10 @@ FUND_BASIC = TableMeta(
     note="基金列表（benchmark / fund_type）；CC-2 20% 档判定（D-1/D-3）",
 )
 
-#: 全部 24 表注册表（05 §9.4 + D-1：17 BY_YEAR / 4 SINGLE / 3 METADATA；
+#: 全部 26 表注册表（05 §9.4 + D-1：19 BY_YEAR / 4 SINGLE / 3 METADATA；
 #: T-20 `fund_div` 为 CL-2-H/R32′ 新增；T-22..T-24 为 REQ-20261216-01 新增
-#: `income` / `index_member_hist` / `index_classify`）
+#: `income` / `index_member_hist` / `index_classify`；T-25/T-26 为
+#: REQ-20261222-01 新增 `top_list` / `stk_holdertrade`）
 TABLES: dict[str, TableMeta] = {
     t.name: t
     for t in (
@@ -334,6 +355,8 @@ TABLES: dict[str, TableMeta] = {
         INDEX_DAILYBASIC,
         NEW_SHARE,
         MONEYFLOW,
+        TOP_LIST,
+        STK_HOLDERTRADE,
         FINA_INDICATOR,
         INCOME,
         INDEX_MEMBER_HIST,
@@ -348,10 +371,12 @@ TABLES: dict[str, TableMeta] = {
 }
 
 #: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22；
-#: REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +`moneyflow`）：
+#: REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +`moneyflow`；
+#: REQ-20261222-01 扩为 11 表 +`stk_holdertrade`/`top_list`）：
 #: 策略可经 ctx 访问器（`index_history` / `valuation_history` /
 #: `fundamental_history` / `daily_basic_history` / `moneyflow_history` /
-#: `industry`）或权重注入到达、但**不在基础表集内**的外部输入表。新增访问器须同步扩
+#: `industry` / `top_list_history` / `holder_trade_events`）或权重注入到达、
+#: 但**不在基础表集内**的外部输入表。新增访问器须同步扩
 #: 此常量 **与** `schemas/backtest.v1.json` 的 `enum`，否则 `extra_tables` 无法
 #: 声明（单测 T9 双向断言防两处漂移）。声明即契约：表缺失/零行 ⇒ 装配期拒跑。
 EXTRA_TABLES_ALLOWED = frozenset(
@@ -365,6 +390,8 @@ EXTRA_TABLES_ALLOWED = frozenset(
         "index_member_hist",
         "index_weight",
         "moneyflow",
+        "stk_holdertrade",
+        "top_list",
     }
 )
 

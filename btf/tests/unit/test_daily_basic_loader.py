@@ -21,7 +21,16 @@ from btf.data.tables_meta import DAILY_BASIC
 
 pytestmark = [pytest.mark.l1]
 
-COLUMNS = ("ts_code", "trade_date", "pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
+COLUMNS = (
+    "ts_code",
+    "trade_date",
+    "pe_ttm",
+    "pb",
+    "total_mv",
+    "turnover_rate",
+    "turnover_rate_f",
+    "dv_ttm",
+)
 
 
 def _write_year(root: Path, year: int, rows: list[dict], columns=COLUMNS) -> None:
@@ -32,7 +41,16 @@ def _write_year(root: Path, year: int, rows: list[dict], columns=COLUMNS) -> Non
     pq.write_table(pa.table(data), folder / f"{year}.parquet")
 
 
-def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_ttm=2.0):
+def _row(
+    code,
+    day,
+    pe_ttm=10.0,
+    pb=1.0,
+    total_mv=100.0,
+    turnover_rate=1.0,
+    turnover_rate_f=2.0,
+    dv_ttm=2.0,
+):
     return {
         "ts_code": code,
         "trade_date": day,
@@ -40,15 +58,26 @@ def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_t
         "pb": pb,
         "total_mv": total_mv,
         "turnover_rate": turnover_rate,
+        "turnover_rate_f": turnover_rate_f,
         "dv_ttm": dv_ttm,
     }
 
 
 def test_constants_and_unit_conversion():
-    assert DAILY_BASIC_FIELDS == ("pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
+    assert DAILY_BASIC_FIELDS == (
+        "pe_ttm",
+        "pb",
+        "total_mv",
+        "turnover_rate",
+        "turnover_rate_f",
+        "dv_ttm",
+    )
     assert UNIT_FACTORS == {c.field: c.factor for c in DAILY_BASIC.conversions}
     assert UNIT_FACTORS["total_mv"] == 10000.0
     assert UNIT_FACTORS.get("dv_ttm", 1.0) == 1.0  # REQ-20261217-02：dv_ttm 不换算
+    # REQ-20261222-01：turnover_rate_f 不换算（conversions 无新条目，缺省 ×1.0）
+    assert "turnover_rate_f" not in UNIT_FACTORS
+    assert UNIT_FACTORS.get("turnover_rate_f", 1.0) == 1.0
 
 
 def test_construction_zero_io_and_cache_hits(tmp_path):
@@ -79,10 +108,41 @@ def test_construction_zero_io_and_cache_hits(tmp_path):
     assert pb == (0.5, -1.0)
     _, tor = loader("000001.SZ", "turnover_rate")
     assert tor == (2.0, 0.0)
+    _, trf = loader("000001.SZ", "turnover_rate_f")  # REQ-20261222-01：原值不换算
+    assert trf == (2.0, 2.0)
     _, dv = loader("000001.SZ", "dv_ttm")  # dv_ttm 原值不换算
     assert dv == (2.0, 2.0)
     # 无该 symbol 行 → ((), ())
     assert loader("510300.SH", "pe_ttm") == ((), ())
+
+
+def test_turnover_rate_f_whitelist_missing_and_negative(tmp_path):
+    """REQ-20261222-01：turnover_rate_f 白名单可读（×1.0 原值）、缺值→None 保留行位。"""
+    _write_year(
+        tmp_path,
+        2025,
+        [
+            _row("000001.SZ", "20250102", turnover_rate_f=2.0),
+            _row("000001.SZ", "20250103", turnover_rate_f=0.0),
+            _row("000001.SZ", "20250106", turnover_rate_f=-1.0),
+            _row("000001.SZ", "20250107", turnover_rate_f=None),
+        ],
+    )
+    loader = DailyBasicLoader(root=tmp_path)
+    dates, values = loader("000001.SZ", "turnover_rate_f")
+    assert [d.to_ymd() for d in dates] == ["20250102", "20250103", "20250106", "20250107"]
+    assert values == (2.0, 0.0, -1.0, None)  # 缺值→None 保留行位；0/负值不剔除
+
+    # 年文件缺 turnover_rate_f 列 → DailyBasicDataError（fail-loud）
+    root2 = tmp_path / "missing_col"
+    cols = tuple(c for c in COLUMNS if c != "turnover_rate_f")
+    _write_year(root2, 2025, [_row("000001.SZ", "20250102")], columns=cols)
+    with pytest.raises(DailyBasicDataError, match="turnover_rate_f"):
+        DailyBasicLoader(root=root2)("000001.SZ", "turnover_rate_f")
+
+    # 未知字段仍 ValueError
+    with pytest.raises(ValueError, match="白名单"):
+        loader("000001.SZ", "free_turnover_rate")
 
 
 def test_field_whitelist_and_symbol_validation(tmp_path):

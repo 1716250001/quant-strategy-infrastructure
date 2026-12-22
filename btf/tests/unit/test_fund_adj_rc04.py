@@ -27,8 +27,9 @@ class TestFundAdjRegistration:
         # 分红表 `fund_div`——ADR-20）；**D-1（19 号 §255）**：20 → 21
         # （新增 `fund_basic`）；**REQ-20261216-01（2026-12-16）**：21 → 24
         # （新增 `income` / `index_member_hist` / `index_classify`）；
-        # 断言随规范变更更新，非弱化。
-        assert len(TABLES) == 24
+        # **REQ-20261222-01（2026-12-22）**：24 → 26（新增 `top_list` /
+        # `stk_holdertrade`）；断言随规范变更更新，非弱化。
+        assert len(TABLES) == 26
 
     def test_meta_fields(self):
         meta = TABLES["fund_adj"]

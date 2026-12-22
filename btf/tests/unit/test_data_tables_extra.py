@@ -444,3 +444,33 @@ class TestReq20261216NewTables:
         assert fp1.tables["index_classify"].sample_hash != fp2.tables["index_classify"].sample_hash
         fp3 = compute(["index_classify"], tmp_path, mode="fast")
         assert fp3.tables["index_classify"].sample_hash == fp2.tables["index_classify"].sample_hash
+
+
+# ─────────────────────────────────────────────────────────────
+# REQ-20261222-01：新 2 表（top_list / stk_holdertrade）白名单/指纹切面（U9）
+# ─────────────────────────────────────────────────────────────
+NEW_TABLES_20261222 = (
+    "top_list",
+    "stk_holdertrade",
+)
+
+
+class TestReq20261222NewTables:
+    def test_t14_new_tables_whitelisted_and_declared(self, tmp_path):
+        """两新表 ∈ 白名单；声明后 `data_tables()` 含之；不入 `_PRICE_TABLES` 水位。"""
+        for name in NEW_TABLES_20261222:
+            assert name in EXTRA_TABLES_ALLOWED
+        _write("top_list", tmp_path, 2, year=2024)
+        _write("stk_holdertrade", tmp_path, 2, year=2024)
+        cfg = {"data": {"extra_tables": list(NEW_TABLES_20261222)}}
+        tables = ComponentAssembler(_rt([STOCK], cfg, tmp_path)).data_tables()
+        for name in NEW_TABLES_20261222:
+            assert name in tables
+            assert name not in _PRICE_TABLES
+        # 水位仍只取 _PRICE_TABLES（daily）；新表不参与
+        detail = {
+            "daily": {"date_max": "20241231"},
+            "top_list": {"date_max": "20240101"},
+            "stk_holdertrade": {"date_max": "20240101"},
+        }
+        assert _price_anchor(detail, "20250101") == "20241231"

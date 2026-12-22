@@ -4,7 +4,7 @@
 模块清单（与 `btf/data/` 实存一一对应；分节便于定位）：
     —— 存储与登记 ——
     parquet_reader   三布局（by_year/single/metadata）统一读取 + 谓词下推 + 单位换算单点
-    tables_meta      **24 表**元数据登记（05 §9.4 字典数字化：起点/单位换算标记/标的路由）
+    tables_meta      **26 表**元数据登记（05 §9.4 字典数字化：起点/单位换算标记/标的路由）
     core             YearTableStore：**唯一 IO 入口**（年表缓存/按日索引/线程安全）
     —— 数据源（DataFeed 协议实现）——
     feed             DataFeed 协议 + TushareParquetFeed + MixedDailyFeed（股票/ETF 混合表路由）
@@ -21,6 +21,8 @@
     fundamentals_pit 财务 PIT 装载（income/fina_indicator 只读；ctx.fundamental_history 数据口）
     daily_basic      daily_basic 估值全历史装载（只读；ctx.daily_basic_history 数据口）
     moneyflow        moneyflow 资金流全历史装载（只读；ctx.moneyflow_history 数据口）
+    top_list         top_list 龙虎榜全历史装载（只读；ctx.top_list_history 数据口）
+    stk_holdertrade  stk_holdertrade 股东增减持事件装载（只读；ctx.holder_trade_events 数据口）
     industry         申万 L1 行业 PIT 映射（index_member_hist+index_classify；ctx.industry 数据口）
     corp_action_probe 公司行动离线清单探针（配股/缩股；corp_actions.json）
     etf_corp_actions  ETF/LOF 分红/折算事件（ADR-20）

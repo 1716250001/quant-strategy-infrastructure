@@ -1331,7 +1331,7 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
 
     按 `trade_date` 年分区读取（`ts_code == code` 谓词下推至 parquet）；
     `available_at = trade_date`（T 日 EOD 收盘后可得）；字段白名单
-    `pe_ttm / pb / total_mv / turnover_rate / dv_ttm`；`total_mv` 对外单位
+    `pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`；`total_mv` 对外单位
     **元**（×10000），`dv_ttm` 为百分数原值（不换算）；缺失值保留行位（NaN），
     0/负值不剔除；该标的无命中 / `as_of` 早于 1990 分区起点返回同列空表
     （不抛错）。缺年文件抛 `PITPartitionMissingError`，缺列/非法日期/重复主键

@@ -7,6 +7,37 @@
 
 ### 新增（Added）
 
+- **REQ-20261222-01 G1（W1）`daily_basic` 白名单扩展 `turnover_rate_f`（2026-12-22）**：
+  `btf/data/daily_basic.py::DAILY_BASIC_FIELDS` 与 `config/tables.py::DAILY_BASIC_PIT_FIELDS`
+  同序扩为 6 元组（`pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`；
+  CF2 双源）；`turnover_rate_f` 为自由流通换手率百分数原值（`tables_meta.DAILY_BASIC.conversions`
+  不加条目，缺省 ×1.0）；缺值→`None` 保留行位、不填 0、不 fail-loud，0/负值不剔除；
+  `available_at = trade_date` EOD 不变；`read_daily_basic_pit` 默认输出列 +1
+  （`EXPECTED_COLUMNS` 同步）；既有 5 字段取值/语义/单位/缺失行为零变更；测试
+  `btf/tests/unit/test_daily_basic_loader.py`（6 元组/白名单可读/缺值/缺列/未知字段）、
+  `tests/test_valuation_pit.py`（DB_SCHEMA/EXPECTED_COLUMNS/DB2/DB5）、
+  `tests/test_pit_conformance.py`（CF2 + CF7 真实只读 parity）；插件基线刷新核心 2 文件
+  （`btf/data/daily_basic.py`、`btf/strategy/context.py` docstring；依据
+  `REQ-20261222-01 G1 W1 daily_basic.turnover_rate_f`）。
+
+- **REQ-20261222-01 G2（W2+W3）`top_list` 龙虎榜聚合 loader + `stk_holdertrade` 股东增减持事件 loader（2026-12-22）**：
+  新增 `btf/data/top_list.py`（`TOP_LIST_FIELDS` 仅可加量：`net_amount`（必需）+ `l_buy`/`l_sell`/`l_amount`/`amount`；
+  `TopListLoader` 按 `(ts_code, trade_date)` 对非 null 有限值求和聚合、同键多 `reason` 不 fail-loud、全 null 组→`None`
+  保留行位、部分 null 跳过求和；`available_at = trade_date` EOD；`StrategyContext.top_list_history`）与
+  `btf/data/stk_holdertrade.py`（`HOLDER_TYPES=("C","G","P")`/`IN_DE_VALUES=("IN","DE")`/`HOLDER_TRADE_VALUE_FIELDS`/
+  `HolderTradeEvent`/`StkHoldertradeLoader`；事件多行不聚合不去重、`holder_type`/`in_de` 可选过滤、原始值不内置 fallback、
+  缺值→`None` 保留行位；**PIT `available_at = ann_date + 1 SSE 交易日`**（`trade_cal` SSE 开市日 `bisect_right`）；
+  `StrategyContext.holder_trade_events`）；`tables_meta` 新增 `TOP_LIST`（#25）/`STK_HOLDERTRADE`（#26）→ `TABLES`
+  24→26（19 BY_YEAR / 4 SINGLE / 3 METADATA）；`EXTRA_TABLES_ALLOWED` 9→11 与 Schema `extra_tables.items.enum` 同步
+  （+`stk_holdertrade`/`top_list`）；`Engine`/`runtime._run_engine` 透传/构造两 loader；新增测试
+  `btf/tests/unit/test_top_list_loader.py`（U5 真实只读 + U6 离线）、`btf/tests/unit/test_stk_holdertrade_loader.py`
+  （U7 真实只读 + U8 离线）与 U9 适配（`len(TABLES)==26`、T9 白名单、`TestCtxApiBoundary.ALLOWED`）；文档计数自洽
+  （`btf/README.md` `tests/ 2302 项`、11 份回测工具架构文档 `tables_meta 26 表` 与工作区测试计数 2302/2280、`09` 分层
+  `l1 1462 + l2 301 + l3 84 + l4 89 + smoke 15 = 1951` + 未标层 329 = 非 L5 2280）；插件基线刷新核心 7 文件
+  （`btf/data/__init__.py`、`btf/data/stk_holdertrade.py`、`btf/data/tables_meta.py`、`btf/data/top_list.py`、
+  `btf/engine/loop.py`、`btf/runtime/_runtime.py`、`btf/strategy/context.py`；依据
+  `REQ-20261222-01 G2 W2+W3 top_list/stk_holdertrade`）。
+
 - **REQ-20261218-01 D2（批 1）非财务质量 NF1–NF6 + btf 防御性 guard（2026-12-19）**：
   D2-NF2 非正限价：新增 `domain/market.py::valid_limit_price` / `valid_limit_prices`
   （有限且 >0 才有效）；`data/state.py::StateSynthesizer` 装载 `stk_limit` 年表即把非正/

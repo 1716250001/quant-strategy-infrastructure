@@ -1,11 +1,11 @@
 {
   "schema": "agents-digest-baseline/v1",
   "target": "赤潮/AGENTS.md",
-  "frozen_at": "2026-12-06T20:57:44+08:00",
-  "reason": "2026-12-06 工具表调度口径校准：NewsHub 22:30 / WeeklyAudit Trae / PositionStop 迁 Trae / 报价 15:05 已注册",
-  "sha256": "sha256:80ae4615c76f6b605467703581282d9e7512b18ea7c6a3e09a0b4c449f3f3450",
-  "size_bytes": 100489,
-  "line_count": 587,
+  "frozen_at": "2026-12-22T22:46:30+08:00",
+  "reason": "REQ-20261222-01 门禁闭合：赤潮/AGENTS.md 2026-12-22 用户定规（研究型任务边界）合法更新后重冻结（用户 2026-12-22 裁定路径 A）",
+  "sha256": "sha256:ce7126c94778c4893d898aaa1df44011762bb45f586de2778979b361be267b9b",
+  "size_bytes": 101966,
+  "line_count": 595,
   "previous": [
     {
       "sha256": "sha256:52cf3305415d7c508d8545688fd9b6fcfbd64c503195d3bd4ccffce978490ddc",
@@ -16,6 +16,16 @@
       "sha256": "sha256:a02c5a570d1ffbfe272420f9ccd1e10af4b387302f45ba3c0c59c149ee30cc75",
       "frozen_at": "2026-12-06T20:06:57+08:00",
       "reason": "2026-12-06 文档陈旧修复：AGENTS 40% 处补过渡期≤25%注释（P0-1 已裁，规则语义不变）"
+    },
+    {
+      "sha256": "sha256:80ae4615c76f6b605467703581282d9e7512b18ea7c6a3e09a0b4c449f3f3450",
+      "frozen_at": "2026-12-06T20:57:44+08:00",
+      "reason": "2026-12-06 工具表调度口径校准：NewsHub 22:30 / WeeklyAudit Trae / PositionStop 迁 Trae / 报价 15:05 已注册"
+    },
+    {
+      "sha256": "sha256:d630030b0bede8e312272eb8422dd58a316dda467899a02b47be3f49d0c7e58e",
+      "frozen_at": "2026-12-14T20:58:00+08:00",
+      "reason": "2026-12-14 技能变更记录登记规则（按需技能登记节）"
     }
   ]
 }

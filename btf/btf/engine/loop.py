@@ -360,6 +360,9 @@ class Engine:
         moneyflow_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
         industry_loader: Callable[[str, TradingDate], str | None] | None = None,
+        top_list_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
+        holder_trade_loader: Callable[..., Sequence[Any]] | None = None,
     ):
         if delisted_settlement not in ("carry", "writeoff", "writeoff_at_delist"):
             raise ValueError(
@@ -400,6 +403,11 @@ class Engine:
         self._daily_basic_loader = daily_basic_loader
         self._moneyflow_loader = moneyflow_loader
         self._industry_loader = industry_loader
+        #: **REQ-20261222-01**：策略层龙虎榜/股东增减持访问器的 run 级装载器
+        #: （`runtime._run_engine` 构造并注入，生命周期＝一次 run）。None ⇒
+        #: 策略调用对应访问器时 **fail-loud**（`RuntimeError`）。
+        self._top_list_loader = top_list_loader
+        self._holder_trade_loader = holder_trade_loader
         #: 运行期填充（降级披露 + 基准日）。
         self._price_view_ref: TradingDate | None = None
         self._feed = feed
@@ -939,6 +947,8 @@ class Engine:
             daily_basic_loader=self._daily_basic_loader,
             moneyflow_loader=self._moneyflow_loader,
             industry_loader=self._industry_loader,
+            top_list_loader=self._top_list_loader,
+            holder_trade_loader=self._holder_trade_loader,
         )
 
 

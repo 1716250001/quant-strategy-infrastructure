@@ -37,6 +37,12 @@ history() 调用纯内存切片——B2 月调仓 10 年 50 标的 ≈ 50 次单
 资金流访问器（REQ-20261217-02）：`moneyflow_history()`（`moneyflow`；装载器
 `btf/data/moneyflow.py`），守卫顺序同 `daily_basic_history`；`available_at =
 trade_date`（T 日 EOD）。
+
+龙虎榜 / 股东增减持访问器（REQ-20261222-01）：`top_list_history()`（`top_list`；
+装载器 `btf/data/top_list.py`；`available_at = trade_date` EOD，按日求和聚合）与
+`holder_trade_events()`（`stk_holdertrade`；装载器 `btf/data/stk_holdertrade.py`；
+事件多行 + `holder_type`/`in_de` 过滤；PIT `available_at = ann_date + 1 SSE 交易日`），
+守卫顺序同 `daily_basic_history`。
 """
 
 from __future__ import annotations
@@ -128,6 +134,9 @@ class StrategyContext:
         moneyflow_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
         industry_loader: Callable[[str, TradingDate], str | None] | None = None,
+        top_list_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
+        holder_trade_loader: Callable[..., Sequence[Any]] | None = None,
     ):
         """`history_cache`（**19 号 §194 Z 转正**）：引擎注入的**跨 bar 共享**
         LRU（生命周期归引擎，`Engine.run()` 开头重建）；缺省 None ⇒ 本 ctx 自建
@@ -147,7 +156,10 @@ class StrategyContext:
         对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。
         `moneyflow_loader`（**REQ-20261217-02**）：run 级只读装载器
         （`btf/data/moneyflow.py`）；缺省 None ⇒ `moneyflow_history()`
-        **fail-loud**（`RuntimeError`，文案含 `moneyflow_loader`）。"""
+        **fail-loud**（`RuntimeError`，文案含 `moneyflow_loader`）。
+        `top_list_loader` / `holder_trade_loader`（**REQ-20261222-01**）：run 级只读
+        装载器（`btf/data/top_list.py` / `btf/data/stk_holdertrade.py`）；缺省 None ⇒
+        对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。"""
         self._now = now
         self._portfolio = portfolio
         self._data = data
@@ -179,6 +191,8 @@ class StrategyContext:
         self._daily_basic_loader = daily_basic_loader
         self._moneyflow_loader = moneyflow_loader
         self._industry_loader = industry_loader
+        self._top_list_loader = top_list_loader
+        self._holder_trade_loader = holder_trade_loader
 
     # ── 数据访问（只读，前视封堵）──
     def universe(self) -> Sequence[Instrument]:
@@ -367,7 +381,7 @@ class StrategyContext:
         `daily_basic_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
         → `loader(symbol, field)` → `bisect_right(dates, end)` 取末 n_bars）。
         无该 symbol 行 → `[]`；行内缺值 → `(date, None)` 保留行位；0/负值不剔除；
-        field 白名单 `DAILY_BASIC_FIELDS`（pe_ttm/pb/total_mv/turnover_rate/dv_ttm），
+        field 白名单 `DAILY_BASIC_FIELDS`（pe_ttm/pb/total_mv/turnover_rate/turnover_rate_f/dv_ttm），
         非白名单 `ValueError`。
         """
         if self._daily_basic_loader is None:
@@ -420,6 +434,86 @@ class StrategyContext:
         self._guard_end(end, api="industry")
         self._guard_run_end(end, api="industry")
         return self._industry_loader(symbol, end)
+
+    def top_list_history(
+        self, symbol: str, end: TradingDate, n_bars: int, field: str = "net_amount"
+    ) -> list[tuple[TradingDate, float | None]]:
+        """截至 end（含）的最近 n_bars 条龙虎榜**上榜日聚合记录**（升序）。
+
+        数据源 `top_list`（REQ-20261222-01 W2；装载器 `btf/data/top_list.py`）。
+        `available_at = trade_date`（T 日 EOD，on_close 可读 / on_open 当日拒）。
+        守卫顺序同 `daily_basic_history`（未注入 loader → `RuntimeError` 文案含
+        `top_list_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
+        → `loader(symbol, field)` → `bisect_right(dates, end)` 取末 n_bars）。
+        返回上榜日聚合记录（非连续交易日；同 `(ts_code, trade_date)` 多 `reason`
+        多行按可加量求和聚合，全 null 组 → `(date, None)` 保留行位）；无上榜
+        `[]`；field 白名单 `TOP_LIST_FIELDS`（net_amount/l_buy/l_sell/l_amount/
+        amount），非白名单 `ValueError`。
+        """
+        if self._top_list_loader is None:
+            raise RuntimeError("本引擎装配未注入 top_list_loader（top_list 龙虎榜不可用）")
+        self._guard_end(end, api="top_list_history")
+        self._guard_run_end(end, api="top_list_history")
+        if n_bars <= 0:
+            return []
+        dates, values = self._top_list_loader(symbol, field)
+        hi = bisect_right(dates, end)
+        lo = max(0, hi - n_bars)
+        return list(zip(dates[lo:hi], values[lo:hi], strict=True))
+
+    def holder_trade_events(
+        self,
+        symbol: str,
+        end: TradingDate,
+        n_bars: int,
+        *,
+        holder_type: str | None = None,
+        in_de: str | None = None,
+    ) -> list[tuple[TradingDate, dict[str, Any]]]:
+        """截至 end 可见（`available_at <= end`）的最近 n_bars 条股东增减持事件（升序）。
+
+        数据源 `stk_holdertrade`（REQ-20261222-01 W3；装载器
+        `btf/data/stk_holdertrade.py`）。事件多行（同 `(ts_code, ann_date)` 可多行，
+        不聚合不去重）；`holder_type` ∈ {C,G,P} / `in_de` ∈ {IN,DE} 可选过滤
+        （None=不过滤）。**PIT `available_at = ann_date + 1 SSE 交易日`**（公告日
+        当日不可见、下一 SSE 开市日可见；与研究口径 `ann_date <= T` 差 1 交易日）。
+        守卫顺序同 `daily_basic_history`（未注入 loader → `RuntimeError` 文案含
+        `holder_trade_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
+        → `loader(symbol, holder_type=..., in_de=...)` → 过滤 `available_at <= end`
+        → 取末 n_bars 条）。返回 `[(ann_date, {field: value|None}), ...]`；n_bars
+        = 事件条数（非交易日数）；无可见事件 `[]`；原始值不内置 fallback，缺值
+        `None` 保留行位。
+        """
+        if self._holder_trade_loader is None:
+            raise RuntimeError(
+                "本引擎装配未注入 holder_trade_loader（stk_holdertrade 股东增减持不可用）"
+            )
+        self._guard_end(end, api="holder_trade_events")
+        self._guard_run_end(end, api="holder_trade_events")
+        if n_bars <= 0:
+            return []
+        events = self._holder_trade_loader(symbol, holder_type=holder_type, in_de=in_de)
+        end_ymd = end.to_ymd()
+        visible = [e for e in events if e.available_at <= end_ymd]
+        recent = visible[-n_bars:]
+        return [
+            (
+                e.ann_date,
+                {
+                    "available_at": e.available_at,
+                    "holder_name": e.holder_name,
+                    "holder_type": e.holder_type,
+                    "in_de": e.in_de,
+                    "change_vol": e.change_vol,
+                    "change_ratio": e.change_ratio,
+                    "after_share": e.after_share,
+                    "after_ratio": e.after_ratio,
+                    "avg_price": e.avg_price,
+                    "total_share": e.total_share,
+                },
+            )
+            for e in recent
+        ]
 
     def state(self, symbol: str) -> TradingState | None:
         """当日状态面板行（停牌/涨跌停/ST）。"""

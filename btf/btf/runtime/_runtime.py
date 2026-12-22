@@ -42,6 +42,8 @@ from btf.data.index_prices import IndexPriceLoader
 from btf.data.industry import IndustryLoader
 from btf.data.memory import MemoryFeed  # noqa: F401  # 类型注记
 from btf.data.moneyflow import MoneyflowLoader
+from btf.data.stk_holdertrade import StkHoldertradeLoader
+from btf.data.top_list import TopListLoader
 from btf.data.valuation import IndexValuationLoader
 from btf.domain.contracts import CONTRACT_VERSION
 from btf.domain.orders import Fee, Fill, OrderSide
@@ -885,6 +887,10 @@ class BTFRuntime:
         daily_basic_loader = DailyBasicLoader(root=_root)
         moneyflow_loader = MoneyflowLoader(root=_root)
         industry_loader = IndustryLoader(root=_root)
+        # **REQ-20261222-01**：策略层龙虎榜/股东增减持访问器的装载器——同型
+        # run 级单例（构造零 IO；未使用新访问器的策略/配置零额外读盘）。
+        top_list_loader = TopListLoader(root=_root)
+        holder_trade_loader = StkHoldertradeLoader(root=_root)
         engine = Engine(
             self.feed,
             self.strategy,
@@ -911,6 +917,8 @@ class BTFRuntime:
             daily_basic_loader=daily_basic_loader,
             moneyflow_loader=moneyflow_loader,
             industry_loader=industry_loader,
+            top_list_loader=top_list_loader,
+            holder_trade_loader=holder_trade_loader,
         )
         return engine.run()
 

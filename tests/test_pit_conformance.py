@@ -80,6 +80,10 @@ def test_cf2_constants_and_unit_conversion():
     # REQ-20261217-02：dv_ttm 已在两侧白名单（且无换算 = ×1.0）
     assert "dv_ttm" in config.DAILY_BASIC_PIT_FIELDS
     assert btf_db.UNIT_FACTORS.get("dv_ttm", 1.0) == 1.0
+    # REQ-20261222-01（W1）：turnover_rate_f 已在两侧白名单（且无换算 = ×1.0）
+    assert "turnover_rate_f" in config.DAILY_BASIC_PIT_FIELDS
+    assert btf_db.UNIT_FACTORS.get("turnover_rate_f", 1.0) == 1.0
+    assert "turnover_rate_f" not in conversions
     # REQ-20261217-02：moneyflow 两侧白名单 / 起点 / 换算 双源对拍
     assert btf_mf.MONEYFLOW_FIELDS == config.MONEYFLOW_PIT_FIELDS
     assert BTF_MONEYFLOW.start == config.MONEYFLOW_START_DATE
@@ -292,10 +296,12 @@ def test_cf6_industry_loader_matches_reader():
 def test_cf7_daily_basic_loader_matches_reader():
     root = config.MARKET_DATA_DIR
     loader = btf_db.DailyBasicLoader(root=Path(root))
-    fields = ["pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm"]
+    fields = ["pe_ttm", "pb", "total_mv", "turnover_rate", "turnover_rate_f", "dv_ttm"]
     df = reader.read_daily_basic_pit("000001.SZ", "20261216", fields=fields, root=root)
     last = df.iloc[-1]
     assert str(last["trade_date"]) == "20261216"
+    # REQ-20261222-01：turnover_rate_f 真实锚点（自由流通换手率百分数原值）
+    assert float(last["turnover_rate_f"]) == pytest.approx(1.401)
     for field in fields:
         dates, values = loader("000001.SZ", field)
         idx = {d.to_ymd(): i for i, d in enumerate(dates)}["20261216"]
@@ -317,6 +323,28 @@ def test_cf7_daily_basic_loader_matches_reader():
     d2, v2 = loader("000002.SZ", "pe_ttm")
     i2 = {d.to_ymd(): i for i, d in enumerate(d2)}["20261216"]
     assert v2[i2] is None
+
+    # REQ-20261222-01：turnover_rate_f 缺值点两侧均 None/NaN（行位保留）：
+    # 000001.SZ @20260831/@20260904
+    d_trf, v_trf = loader("000001.SZ", "turnover_rate_f")
+    idx_trf = {d.to_ymd(): i for i, d in enumerate(d_trf)}
+    df_trf = reader.read_daily_basic_pit(
+        "000001.SZ", "20261216", fields=["turnover_rate_f"], root=root
+    )
+    for miss in ("20260831", "20260904"):
+        assert v_trf[idx_trf[miss]] is None
+        rows_m = df_trf[df_trf["trade_date"] == miss]
+        assert len(rows_m) == 1
+        assert pd.isna(rows_m.iloc[0]["turnover_rate_f"])
+
+    # turnover_rate_f 全序列（截至 20261216）dates 相等 + 值逐点 parity（None↔NaN）
+    upto = [i for i, d in enumerate(d_trf) if d.to_ymd() <= "20261216"]
+    assert [d_trf[i].to_ymd() for i in upto] == [str(x) for x in df_trf["trade_date"]]
+    for i, rv in zip(upto, df_trf["turnover_rate_f"], strict=True):
+        if pd.isna(rv):
+            assert v_trf[i] is None
+        else:
+            assert v_trf[i] == pytest.approx(float(rv), rel=1e-12)
 
 
 # ============================================================

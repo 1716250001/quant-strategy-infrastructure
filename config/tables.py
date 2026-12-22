@@ -724,7 +724,7 @@ NEGATIVE_LAG_EXCEPTIONS = (
 #     REQ-20261217-02 残留补全：+dv_ttm / +moneyflow）
 # ============================================================
 # daily_basic：T 日 EOD 收盘后可得（available_at = trade_date；on_close 可读 / on_open 当日拒）
-DAILY_BASIC_PIT_FIELDS = ("pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm")
+DAILY_BASIC_PIT_FIELDS = ("pe_ttm", "pb", "total_mv", "turnover_rate", "turnover_rate_f", "dv_ttm")
 DAILY_BASIC_TOTAL_MV_FACTOR = 10000.0   # 库内万元 → 对外元（与 btf tables_meta.DAILY_BASIC 契约一致）
 DAILY_BASIC_PARTITION_START = 1990     # 主库实测 37 分区 1990–2026
 DAILY_BASIC_START_DATE = "19901219"    # 表起点（与 btf tables_meta.DAILY_BASIC.start 一致）

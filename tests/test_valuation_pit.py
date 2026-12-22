@@ -19,6 +19,7 @@ DB_SCHEMA = {
     "pb": "float64",
     "total_mv": "float64",
     "turnover_rate": "float64",
+    "turnover_rate_f": "float64",
     "dv_ttm": "float64",
 }
 
@@ -30,6 +31,7 @@ EXPECTED_COLUMNS = [
     "pb",
     "total_mv",
     "turnover_rate",
+    "turnover_rate_f",
     "dv_ttm",
 ]
 
@@ -51,7 +53,16 @@ def _write_db_year(root, year, rows, schema=DB_SCHEMA):
     df.to_parquet(tdir / f"{year}.parquet", index=False)
 
 
-def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_ttm=2.0):
+def _row(
+    code,
+    day,
+    pe_ttm=10.0,
+    pb=1.0,
+    total_mv=100.0,
+    turnover_rate=1.0,
+    turnover_rate_f=2.0,
+    dv_ttm=2.0,
+):
     return {
         "ts_code": code,
         "trade_date": day,
@@ -59,6 +70,7 @@ def _row(code, day, pe_ttm=10.0, pb=1.0, total_mv=100.0, turnover_rate=1.0, dv_t
         "pb": pb,
         "total_mv": total_mv,
         "turnover_rate": turnover_rate,
+        "turnover_rate_f": turnover_rate_f,
         "dv_ttm": dv_ttm,
     }
 
@@ -98,7 +110,7 @@ def test_db2_real_anchor():
     df = reader.read_daily_basic_pit(
         "000001.SZ",
         "20261216",
-        fields=["pe_ttm", "pb", "total_mv", "turnover_rate", "dv_ttm"],
+        fields=["pe_ttm", "pb", "total_mv", "turnover_rate", "turnover_rate_f", "dv_ttm"],
     )
     assert list(df.columns) == EXPECTED_COLUMNS
     assert not df.empty
@@ -109,6 +121,8 @@ def test_db2_real_anchor():
     assert float(last["pb"]) == pytest.approx(0.4824)
     assert float(last["total_mv"]) == pytest.approx(229_960_130_646.0, rel=1e-9)
     assert float(last["turnover_rate"]) == pytest.approx(0.5891)
+    # REQ-20261222-01：turnover_rate_f 进白名单；自由流通换手率百分数原值（不换算）
+    assert float(last["turnover_rate_f"]) == pytest.approx(1.401)
     # REQ-20261217-02：dv_ttm 进白名单；百分数原值（不换算）
     assert float(last["dv_ttm"]) == pytest.approx(5.1392)
     assert bool((df["trade_date"] <= "20261216").all())
@@ -160,8 +174,17 @@ def test_db5_missing_semantics_and_units(tmp_path):
                 pb=0.0,
                 total_mv=100.0,
                 turnover_rate=0.0,
+                turnover_rate_f=0.0,
             ),
-            _row("000001.SZ", "20260106", pe_ttm=-3.0, pb=1.5, total_mv=None, turnover_rate=None),
+            _row(
+                "000001.SZ",
+                "20260106",
+                pe_ttm=-3.0,
+                pb=1.5,
+                total_mv=None,
+                turnover_rate=None,
+                turnover_rate_f=None,
+            ),
         ],
     )
     df = reader.read_daily_basic_pit(
@@ -174,8 +197,10 @@ def test_db5_missing_semantics_and_units(tmp_path):
     assert float(r0["pb"]) == 0.0  # 0 不剔除
     assert float(r0["total_mv"]) == pytest.approx(1_000_000.0)  # 100 万元 → 元
     assert float(r0["turnover_rate"]) == 0.0
+    assert float(r0["turnover_rate_f"]) == 0.0  # 0 不剔除
     assert float(r1["pe_ttm"]) == -3.0  # 负值不剔除
     assert pd.isna(r1["total_mv"])
+    assert pd.isna(r1["turnover_rate_f"])  # 缺值保留行位
     assert bool((df["available_at"] == df["trade_date"]).all())
 
 

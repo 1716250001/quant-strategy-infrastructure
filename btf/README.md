@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 32 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
-├─ tests/            1988 项（l1–l5 + smoke 五层）
+├─ tests/            2302 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -88,15 +88,18 @@ run:
 - **ETF 场景必需 `metadata/fund_basic.parquet`**（`fund_type`／`benchmark` 供 CC-2 判定涨跌幅档位）；**缺表即 fail-closed 拒跑**。
 - **外部输入表纳入指纹（`data.extra_tables`）**：策略经 `ctx.index_history` /
   `ctx.valuation_history` / `ctx.fundamental_history` / `ctx.daily_basic_history` /
-  `ctx.moneyflow_history` / `ctx.industry` 读取的 `index_daily` /
+  `ctx.moneyflow_history` / `ctx.industry` / `ctx.top_list_history` /
+  `ctx.holder_trade_events` 读取的 `index_daily` /
   `index_dailybasic` / `daily_basic` / `fina_indicator` / `income` /
-  `moneyflow` / `index_classify` / `index_member_hist` 默认**不在**
+  `moneyflow` / `index_classify` / `index_member_hist` / `stk_holdertrade` /
+  `top_list` 默认**不在**
   `data_version` 表集内——需在配置显式声明，如 `data.extra_tables: [index_daily]`。
-  白名单为九表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
+  白名单为十一表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
   `index_daily` / `index_dailybasic` / `index_member_hist` / `index_weight` /
-  `moneyflow`，真源
+  `moneyflow` / `stk_holdertrade` / `top_list`，真源
   `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源；
-  REQ-20261216-01 由三表扩为八表；REQ-20261217-02 扩为九表 +`moneyflow`）；
+  REQ-20261216-01 由三表扩为八表；REQ-20261217-02 扩为九表 +`moneyflow`；
+  REQ-20261222-01 扩为十一表 +`stk_holdertrade`/`top_list`）；
   **声明即契约**：表缺失或零行 ⇒ 装配期 `ConfigError`（内存 Feed 同样拒跑）。
   `universe.source=index` 时 `index_weight` **自动**纳入，无需声明
   （REQ-20261213-02）；新表不入 `anchor_date` 水位（`_PRICE_TABLES` 不变）。
@@ -284,7 +287,8 @@ class ReplicateWeighted(StrategyBase):
 ## 12. 基本面 / 估值 / 行业 / 资金流访问器（策略层只读）
 
 REQ-20261216-01 新增三个只读访问器 + REQ-20261217-02 新增 `moneyflow_history`
-（第四个），守卫与 `valuation_history` / `index_history` 同构（未注入 loader ⇒
+（第四个）+ REQ-20261222-01 新增 `top_list_history` / `holder_trade_events`
+（第五/第六个），守卫与 `valuation_history` / `index_history` 同构（未注入 loader ⇒
 `RuntimeError`；`_guard_end` + `_guard_run_end`；`n_bars <= 0` ⇒ `[]` 不触
 loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
 
@@ -303,9 +307,10 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   `daily_basic`（loader `btf/data/daily_basic.py`）。返回
   `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
   trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
-  `pe_ttm / pb / total_mv / turnover_rate / dv_ttm`，**`total_mv` 单位元**（库内万元
+  `pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`，**`total_mv` 单位元**（库内万元
   ×10000，取 `tables_meta.DAILY_BASIC.conversions` 单一真源），`dv_ttm` 为百分数
-  原值不换算（REQ-20261217-02）；缺失保留
+  原值不换算（REQ-20261217-02），`turnover_rate_f` 为自由流通换手率百分数原值
+  不换算（REQ-20261222-01）；缺失保留
   `(date, None)` 行位、0/负值不剔除；无该 symbol 行（ETF）→ `[]`；缺年文件/
   缺列/重复 `trade_date`/非法日期 fail-loud。
 - **`ctx.moneyflow_history(symbol, end, n_bars, field="net_mf_amount")`** —— 数据源
@@ -317,6 +322,27 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   单位换算取 `tables_meta.MONEYFLOW.conversions` 单一真源（`*_vol` ×100 手→股、
   `*_amount` ×10000 万元→元）；缺失保留 `(date, None)` 行位、0/负值不剔除；
   无该 symbol 行（ETF）→ `[]`；缺年文件/缺列/重复 `trade_date`/非法日期 fail-loud。
+- **`ctx.top_list_history(symbol, end, n_bars, field="net_amount")`** —— 数据源
+  `top_list`（loader `btf/data/top_list.py`；REQ-20261222-01 W2）。返回
+  `list[(date, value|None)]`（升序、末 `n_bars` 条**上榜日聚合记录**，非连续
+  交易日）；`available_at = trade_date`（T 日 EOD：`on_close` 可读 / `on_open`
+  当日拒）；字段白名单 `TOP_LIST_FIELDS`（仅可加量：`net_amount`（必需）+
+  `l_buy` / `l_sell` / `l_amount` / `amount`），非白名单 `ValueError`；同
+  `(ts_code, trade_date)` 多 `reason` 多行**不 fail-loud**、按日对非 null 有限值
+  求和（组内全 null → `(date, None)` 保留行位；部分 null 跳过求和）；无上榜
+  `[]`；缺年文件/缺列/空或异码 `ts_code`/非法 `trade_date`（含年份与年文件不一致）
+  fail-loud。
+- **`ctx.holder_trade_events(symbol, end, n_bars, *, holder_type=None, in_de=None)`**
+  —— 数据源 `stk_holdertrade`（loader `btf/data/stk_holdertrade.py`；
+  REQ-20261222-01 W3）。返回 `list[(ann_date, {field: value|None})]`（升序、末
+  `n_bars` 条**事件**，非交易日数；事件多行不聚合不去重）；`holder_type` ∈
+  {C,G,P} / `in_de` ∈ {IN,DE} 可选过滤（None=不过滤），非法枚举 `ValueError`；
+  **PIT `available_at = ann_date + 1 SSE 交易日`**（公告日当日不可见、下一 SSE
+  开市日可见；可见性 `available_at <= end`；与研究口径 `ann_date <= T` 差 1
+  交易日，btf 验算须按 btf 口径重跑）；原始值不内置 fallback（如
+  `change_vol/total_share*100`），缺值 `None` 保留行位；无可见事件 `[]`；
+  缺年文件/缺列/空或异码 `ts_code`/非法 `ann_date`/非法枚举/无下一 SSE 开市日/
+  `trade_cal` 缺失 fail-loud。
 - **`ctx.industry(symbol, end) -> str | None`** —— 数据源 `index_member_hist`（L1）
   + `index_classify`（loader `btf/data/industry.py`）。区间半开
   `in_date <= end < coalesce(out_date, 99999999)`（`end == out_date` 已退出）；
@@ -324,12 +350,14 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   `latest_in_date` / `index_code_asc`），发生消歧计数 `overlap_resolved_count`
   且首次 `logger.warning` 披露；名称按 `src`（SW2014/SW2021）消歧；无分类/
   未覆盖/退市 → `None`；缺文件/缺列/非法日期/重复键/未分类 code fail-loud。
-- **注入与缓存**：`runtime._run_engine` 每次 run 构造四个 loader 实例并注入
+- **注入与缓存**：`runtime._run_engine` 每次 run 构造六个 loader 实例（`fundamental` /
+  `daily_basic` / `moneyflow` / `industry` / `top_list` / `holder_trade`）并注入
   `Engine` → `StrategyContext`（构造零 IO；按 symbol/字段缓存原始行，二次调用
   不增长 `load_count`）；未使用新访问器的策略/配置零额外读盘。
-- **指纹**：四访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
-  `moneyflow` / `index_classify` / `index_member_hist` 均须经
-  `data.extra_tables` 显式声明才纳入 `data_version`（白名单九表，与 Schema
+- **指纹**：六访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
+  `moneyflow` / `index_classify` / `index_member_hist` / `stk_holdertrade` /
+  `top_list` 均须经
+  `data.extra_tables` 显式声明才纳入 `data_version`（白名单十一表，与 Schema
   `enum` 双源同源）；声明后新表也
   **不入** `anchor_date` 水位。与 `common.reader` 的逐位对拍见
   `代码/tests/test_pit_conformance.py`（CF1–CF8）。
