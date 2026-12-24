@@ -144,13 +144,26 @@ def load_factors(
     return f, meta
 
 
-def regress(fund_ret, factors, orth=False):
+def regress(fund_ret, factors, orth=False, *, min_valid: int = 0, dropna: bool = True):
     """非正交多元回归（推荐）。orth=True 时用对称正交化（不推荐，见文档）。
 
-    样本口径（已知保留边界）：对传入因子列 complete-case
-    （pd.concat(..., join="inner").dropna()）；传入含「微盘」列的面板会丢弃
-    微盘缺失日（缺月首日，月首无行）；需保留月首日请先剔除微盘列再传入。
+    样本口径（OBS-20261217-06；与 load_factors 同语义/同校验）：
+    - 默认 dropna=True, min_valid=0：对传入因子列 complete-case
+      （pd.concat(..., join="inner").dropna()），与旧行为逐位一致；传入含「微盘」列
+      的面板会丢弃微盘缺失日（缺月首日，月首无行）。
+    - dropna=False：按并集 outer 拼接；min_valid=k（0..列数）仅保留「至少 k 个
+      非缺失因子」的行，min_valid=0 保留并集全行。估计（lstsq）在过滤后面板的
+      非缺失行上完成；n 为过滤后保留行数（min_valid=0 时即并集行数）。
+    - 校验：dropna=True 且 min_valid not in (0, 列数) → ValueError；
+      min_valid 不在 [0, 列数] → ValueError。
+    - 行数 < 250 → None。
     """
+    fc = list(factors.columns)
+    ncol = len(fc)
+    if dropna and min_valid not in (0, ncol):
+        raise ValueError(f"dropna=True 与 min_valid={min_valid} 冲突：应取 0 或 {ncol}")
+    if not 0 <= min_valid <= ncol:
+        raise ValueError(f"min_valid 需在 [0, {ncol}]，当前 {min_valid}")
     if orth:
         x = factors.values
         mu, sd = x.mean(0), x.std(0)
@@ -161,12 +174,20 @@ def regress(fund_ret, factors, orth=False):
         factors = pd.DataFrame(
             xs @ (v @ np.diag(w**-0.5) @ v.T), index=factors.index, columns=factors.columns
         )
-    j = pd.concat([fund_ret.rename("f"), factors], axis=1, join="inner").dropna()
+    if dropna:
+        j = pd.concat([fund_ret.rename("f"), factors], axis=1, join="inner").dropna()
+    else:
+        j = pd.concat([fund_ret.rename("f"), factors], axis=1, join="outer")
+        if min_valid:
+            j = j[j[fc].notna().sum(axis=1) >= min_valid]
     if len(j) < 250:
         return None
-    fc = list(factors.columns)
-    x = np.column_stack([np.ones(len(j))] + [j[k].values for k in fc])
-    y = j["f"].values
+    n_retained = len(j)
+    jf = j.dropna()
+    if len(jf) < 250:
+        return None
+    x = np.column_stack([np.ones(len(jf))] + [jf[c].values for c in fc])
+    y = jf["f"].values
     cf, *_ = np.linalg.lstsq(x, y, rcond=None)
     resid = y - x @ cf
     n, k = x.shape
@@ -177,9 +198,9 @@ def regress(fund_ret, factors, orth=False):
         "alpha_lin": cf[0] * 245,  # 线性年化（对照）
         "t": cf[0] / se,
         "r2": 1 - np.var(resid) / np.var(y),
-        "n": len(j),
-        "betas": {k: cf[1 + i] for i, k in enumerate(fc)},
-        "cors": {k: float(j["f"].corr(j[k])) for k in fc},
+        "n": n_retained,
+        "betas": {c: cf[1 + i] for i, c in enumerate(fc)},
+        "cors": {c: float(j["f"].corr(j[c])) for c in fc},
     }
 
 

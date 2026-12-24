@@ -99,10 +99,7 @@ class TestVerify:
         out = tmp_path / "m.json"
         assert _build(market, out) == 0
         assert (
-            iwm.main(
-                ["verify", "--manifest", str(out), "--data-root", str(market), "--json"]
-            )
-            == 0
+            iwm.main(["verify", "--manifest", str(out), "--data-root", str(market), "--json"]) == 0
         )
 
     def test_verify_detects_value_tamper_rc1(self, market: Path, tmp_path: Path, capsys):
@@ -116,9 +113,7 @@ class TestVerify:
             pa.Table.from_pylist(tampered), copy / "index_weight" / "index_weight.parquet"
         )
         capsys.readouterr()
-        rc = iwm.main(
-            ["verify", "--manifest", str(out), "--data-root", str(copy), "--json"]
-        )
+        rc = iwm.main(["verify", "--manifest", str(out), "--data-root", str(copy), "--json"])
         payload = json.loads(capsys.readouterr().out)
         assert rc == 1
         assert payload["ok"] is False and payload["n_diffs"] >= 1
@@ -152,9 +147,7 @@ class TestVerify:
         (market / "metadata" / "db_version.json").write_text(
             json.dumps({"version": "MD-20261220.9"}), encoding="utf-8"
         )
-        pq.write_table(
-            pa.Table.from_pylist(ROWS), market / "index_weight" / "index_weight.parquet"
-        )
+        pq.write_table(pa.Table.from_pylist(ROWS), market / "index_weight" / "index_weight.parquet")
         assert iwm.main(["verify", "--manifest", str(out), "--data-root", str(market)]) == 0
 
     def test_verify_missing_or_bad_manifest_rc2(self, market: Path, tmp_path: Path):
@@ -168,9 +161,7 @@ class TestVerify:
         )
         bad = tmp_path / "bad.json"
         bad.write_text('{"schema_version": "wrong", "tables": {}}', encoding="utf-8")
-        assert (
-            iwm.main(["verify", "--manifest", str(bad), "--data-root", str(market)]) == 2
-        )
+        assert iwm.main(["verify", "--manifest", str(bad), "--data-root", str(market)]) == 2
 
     def test_build_missing_parquet_rc2(self, tmp_path: Path):
         assert (

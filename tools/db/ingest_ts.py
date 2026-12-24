@@ -36,7 +36,8 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import date as _date, datetime, timezone
+from datetime import UTC, datetime
+from datetime import date as _date
 
 DATE_TABLES = (
     "daily",
@@ -119,7 +120,7 @@ def _norm_ymd(value: object) -> str | None:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _to_iso_z(now: object | None) -> str:
@@ -135,8 +136,8 @@ def _to_iso_z(now: object | None) -> str:
     else:
         raise UsageError(f"now 须为 datetime/ISO 字符串/None，得 {type(now).__name__}")
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def is_registry_table(table: str) -> bool:
@@ -248,7 +249,7 @@ def record_ingest_event(
         validate_event(ev)
         append_event(ev, path=target_path)
         return ev
-    except Exception as exc:  # noqa: BLE001 —— 契约：registry 失败 WARN 不阻断主数据
+    except Exception as exc:
         print(
             f"[WARN] ingest_registry 追加失败（不阻断主数据/不伪造事件）：{table} {key}: "
             f"{type(exc).__name__}: {exc}",
@@ -259,7 +260,7 @@ def record_ingest_event(
 
 def _len_df(df: object) -> int:
     try:
-        return int(len(df))  # type: ignore[arg-type]
+        return len(df)  # type: ignore[arg-type]
     except Exception:
         return 0
 
@@ -334,7 +335,7 @@ def record_ingest_df(
             )
             if ev:
                 events.append(ev)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(
             f"[WARN] ingest_registry 批次记录失败（不阻断主数据）：{table}: "
             f"{type(exc).__name__}: {exc}",
@@ -356,7 +357,7 @@ def maybe_record_stock_basic_write(
         if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(target)):
             return None
         return record_ingest_event("stock_basic", "snapshot", int(rows), command)
-    except Exception as exc:  # noqa: BLE001 —— 永不阻断写盘
+    except Exception as exc:
         print(
             f"[WARN] ingest_registry stock_basic 记录失败（不阻断）：{type(exc).__name__}: {exc}",
             file=sys.stderr,
@@ -364,9 +365,7 @@ def maybe_record_stock_basic_write(
         return None
 
 
-def query_ingest(
-    table: str, key: str | None = None, *, path: str | None = None
-) -> dict:
+def query_ingest(table: str, key: str | None = None, *, path: str | None = None) -> dict:
     """只读查询（返回契约结构；无登记 → unknown_history）。用法错抛 UsageError。"""
     if table not in REGISTRY_TABLES:
         raise UsageError(f"未知 --table：{table!r}（白名单见 docstring）")
@@ -435,7 +434,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="ingest_registry 只读查询（rc 0/2）")
     p.add_argument("--table", required=True, help="表名（15 日期表 + stock_basic）")
     p.add_argument("--date", default=None, help="YYYYMMDD（date 表必填；stock_basic 可省）")
-    p.add_argument("--snapshot", action="store_true", help="stock_basic snapshot（缺省即 snapshot）")
+    p.add_argument(
+        "--snapshot", action="store_true", help="stock_basic snapshot（缺省即 snapshot）"
+    )
     p.add_argument("--json", action="store_true", help="输出 JSON")
     return p
 

@@ -801,6 +801,29 @@ def read_year_where(
     return pq.read_table(path, columns=cols, filters=[("ts_code", "in", list(key_values))])
 
 
+def read_external_table(path: Path | str, *, columns: Sequence[str] | None = None):
+    """显式单文件外部表只读读取（REQ-20261223-05 W4；外部缓存唯一读入口）。
+
+    规则：`p = Path(path)` 必须是存在的普通 `.parquet` 文件（目录/通配/
+    不存在/非 `.parquet` → `ReaderError`，文案含路径）；**只读**、不写盘、
+    不做目录/年份解析、不改变既有 `read_full/read_range/read_codes/
+    read_year_where` 语义；按 `columns` 投影（`None` = 全列）；返回
+    `pyarrow.Table`。
+    """
+    p = Path(path)
+    if p.suffix.lower() != ".parquet":
+        raise ReaderError(f"外部表路径必须是非目录 .parquet 单文件: {p}")
+    if not p.is_file():
+        raise ReaderError(f"外部表文件不存在或不是普通文件: {p}")
+    cols = list(columns) if columns is not None else None
+    try:
+        return _read(p, columns=cols)
+    except ReaderError:
+        raise
+    except Exception as exc:
+        raise ReaderError(f"外部表读取失败 {p}: {exc}") from exc
+
+
 __all__ = [
     "FileMeta",
     "ReaderError",
@@ -810,6 +833,7 @@ __all__ = [
     "iter_day_slices",
     "peek_columns",
     "read_codes",
+    "read_external_table",
     "read_file",
     "read_full",
     "read_range",

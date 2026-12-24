@@ -39,12 +39,17 @@ from .constants import (
     C3_DISCLOSURE,
     C3_FORWARD,
     C3_METHODS,
+    C3_OFFICIAL_ALLOWED_DELTAS,
     C3_OFFICIAL_BOOT_DATE,
+    C3_OFFICIAL_DELTA,
     C3_OFFICIAL_MAX_VIOLATION,
     C3_OFFICIAL_REFERENCE_FILE,
+    C3_OFFICIAL_V2_ANCHORS,
+    C3_OFFICIAL_V2_APPROVAL,
     C3_PASS_RATE_THRESHOLD,
     C3_SCHEMA_CROSS_MONTH,
     C3_SCHEMA_OFFICIAL,
+    C3_SCHEMA_OFFICIAL_V2,
     C3_SCHEMA_SINGLE_MONTH,
     C3_SEED,
     C3_SINGLE_MONTH_BOOT_DATE,
@@ -63,7 +68,7 @@ from .constants import (
     W_MAX,
 )
 from .data import MarketData, load_mv, month_ends
-from .estimators import apply_delta_shrink, lw_mu_cov, style_matrix, winsorize
+from .estimators import DeltaValueError, apply_delta_shrink, lw_mu_cov, style_matrix, winsorize
 
 # 预注册常量别名（与原型脚本同名，便于单测钉死；值来自 constants.py）
 TARGET_OOS = C3_TARGET_OOS
@@ -86,6 +91,18 @@ OFFICIAL_STATUS = {
     "ratio_max": 1.0627430542,
     "five_launch_checks": "3/5",
     "overall_launch_checks_pass": False,
+}
+
+# 官方 C3 协议 v2（REQ-20261223-05 U4/B 篇）：δ=0.50 固化后状态；旧 OFFICIAL_STATUS 保留给 legacy。
+OFFICIAL_STATUS_V2 = {
+    "protocol_version": "c3_official_v2",
+    "official_delta": 0.5,
+    "c3_strict": "PASS",
+    "n_ratio_ge_1": 0,
+    "ratio_max": 0.937292560258492,
+    "five_launch_checks": "4/5",
+    "overall_launch_checks_pass": False,
+    "multi_boot_sensitivity": "5/8",
 }
 
 _MISSING = object()
@@ -287,6 +304,22 @@ def _solve_qp(
 
 
 # ── official ────────────────────────────────────────────
+def _resolve_official_delta(official_delta: float | int | None) -> float:
+    """官方协议 δ 解析（REQ-20261223-05 U4）：None → v2 默认 0.5；显式仅 0（legacy）或 0.5。"""
+    if official_delta is None:
+        return C3_OFFICIAL_DELTA
+    if isinstance(official_delta, bool) or not isinstance(official_delta, (int, float)):
+        raise DeltaValueError(
+            f"official_delta 仅允许 0 或 0.5（合法集 {C3_OFFICIAL_ALLOWED_DELTAS}），得 {official_delta!r}"
+        )
+    delta = float(official_delta)
+    if delta not in C3_OFFICIAL_ALLOWED_DELTAS:
+        raise DeltaValueError(
+            f"official_delta 仅允许 0 或 0.5（合法集 {C3_OFFICIAL_ALLOWED_DELTAS}），得 {official_delta!r}"
+        )
+    return delta
+
+
 def run_c3_official(
     market: MarketData,
     *,
@@ -294,8 +327,17 @@ def run_c3_official(
     reference_path: str | Path | None = None,
     solver: Callable[..., dict] | None = None,
     boot_date: str | None = None,
+    official_delta: float | int | None = None,
 ) -> dict[str, Any]:
-    """official C3 重算（复刻 `s3_risk_wrapup.py` L629-L686；只读对照，不改官方判定）。"""
+    """official C3 重算（协议 v2：δ=0.50 单次 shrink + 锚点 parity；legacy δ=0 保持 v1 行为）。
+
+    `official_delta=None`（默认）或 `0.5` → 协议 v2（schema `b3b.c3.official.v2`，parity 对
+    `constants.C3_OFFICIAL_V2_ANCHORS` 锚点，不读 `s3_wrapup_metrics.json`）；
+    `official_delta=0` → legacy δ=0（schema `b3b.c3.official.v1`，只读对照
+    `s3_wrapup_metrics.json` 逐字段 + sha 锚点，与旧实现逐字段一致）；其余值抛 `DeltaValueError`。
+    """
+    delta = _resolve_official_delta(official_delta)
+    use_v2 = delta == C3_OFFICIAL_DELTA
     date_pos = {d: i for i, d in enumerate(market.dates)}
     symbols = list(market.symbols)
     n_assets = len(symbols)
@@ -337,6 +379,9 @@ def run_c3_official(
         idx = rng.integers(0, x_boot.shape[0], size=x_boot.shape[0])
         xb = x_boot[idx]
         s_bl, _ = lw_mu_cov(xb)
+        if use_v2:
+            # 官方协议 v2：每次 bootstrap 仅一次 δ 收缩（不就地改 s_bl），再年化 *252 求 QP
+            s_bl = apply_delta_shrink(s_bl, C3_OFFICIAL_DELTA)
         sol = _solve_qp(
             solver,
             s_bl * 252.0,
@@ -367,6 +412,35 @@ def run_c3_official(
         "weights_sum_mean": float(w_mat.sum(axis=1).mean()),
         "n_feasible_boot": int(boot_conv),
     }
+
+    if use_v2:
+        # 协议 v2：锚点 parity（冻结于 constants.C3_OFFICIAL_V2_ANCHORS），不读历史参考文件
+        items = [
+            _metric_item("official_v2", key, result.get(key, _MISSING), anchor)
+            for key, anchor in C3_OFFICIAL_V2_ANCHORS.items()
+        ]
+        parity_check = _parity_block(
+            Path("constants.py"),
+            {"constants.py": "C3_OFFICIAL_V2_ANCHORS"},
+            items,
+        )
+        return {
+            "schema": C3_SCHEMA_OFFICIAL_V2,
+            "preregistration": {
+                "boot_date": boot,
+                "B": n_boot,
+                "seed": C3_SEED,
+                "window": C3_WINDOW,
+                "criterion": "全部有效资产(mean>1e-8) std/mean<1.0",
+                "delta": C3_OFFICIAL_DELTA,
+                "protocol": "c3_official_v2",
+            },
+            "approval": dict(C3_OFFICIAL_V2_APPROVAL),
+            "result": result,
+            "official_status": dict(OFFICIAL_STATUS_V2),
+            "parity_check": parity_check,
+            "disclosure": list(C3_DISCLOSURE),
+        }
 
     ref_file = _reference_path(reference_path, C3_WRAPUP_METRICS_JSON)
     ref_payload, ref_sha, _ref_size = _read_json(ref_file)
@@ -763,6 +837,7 @@ __all__ = [
     "METHODS",
     "OFFICIAL_REFERENCE_FILE",
     "OFFICIAL_STATUS",
+    "OFFICIAL_STATUS_V2",
     "PASS_RATE_THRESHOLD",
     "SEED",
     "SINGLE_MONTH_REFERENCE_FILE",

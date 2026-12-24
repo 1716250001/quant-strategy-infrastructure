@@ -158,3 +158,110 @@ def test_same_seed_is_deterministic():
     assert [float(s.total_value) for s in result_a.snapshots] == [
         float(s.total_value) for s in result_b.snapshots
     ]
+
+
+# ============================================================
+# OBS-20261217-09 / OBS-20261217-14：selfcheck evaluate 载荷级负例/配置真源
+# ============================================================
+def _selfcheck_payload(*, junit: list[dict], data_cfg: dict | None = None) -> dict:
+    cfg: dict = {
+        "run": {"strategy": "m:C", "strategy_paths": ["x"], "price_view": "nominal"},
+        "execution": {"cost_model": "tiered_v1"},
+    }
+    if data_cfg is not None:
+        cfg["data"] = data_cfg
+    return {
+        "run_id": "r1",
+        "as_of": "2026-12-17",
+        "manifest": {"config_effective": cfg},
+        "metrics": {},
+        "snapshots": [],
+        "fills": [],
+        "trades": [],
+        "events": [],
+        "n": {
+            "narrow": 0,
+            "broad": 0,
+            "used": None,
+            "records_total": 0,
+            "records_for_strategy": 0,
+            "available": False,
+        },
+        "ledger_error": None,
+        "junit": junit,
+        "junit_errors": [],
+        "evidence": {},
+        "evidence_files": [],
+        "signoffs": [],
+        "sources": {"btf/x.py": "X = 1\n"},
+        "scan": {"scanned_files": 1, "strategy_source_missing": False},
+        "whitelist": {
+            "source": "tools/selfcheck_whitelist.json",
+            "ok": True,
+            "data": {"schema_version": "selfcheck_whitelist.v1", "entries": []},
+            "error": "",
+        },
+    }
+
+
+def _sc_junit_for(sc, item_id: int) -> list[dict]:
+    cases: list[dict] = []
+    for item in sc.SELFCHECK_ITEMS:
+        if item["id"] == item_id:
+            for spec in item["required_tests"]:
+                mod, fn = spec.split("::", 1)
+                cases.append({"classname": mod, "name": fn, "status": "passed"})
+    return cases
+
+
+def _sc_item(report: dict, item_id: int) -> dict:
+    return next(it for it in report["items"] if it["item_id"] == item_id)
+
+
+def test_obs09_item1_missing_junit_fails_missing_evidence():
+    """OBS-20261217-09：item #1 所需 junit 缺失 → FAIL missing_evidence。"""
+    from btf.analytics import selfcheck as sc
+
+    # 空 junit：两项必需测试全缺
+    item = _sc_item(sc.evaluate(_selfcheck_payload(junit=[])), 1)
+    assert item["status"] == "FAIL"
+    assert item["reason_code"] == "missing_evidence"
+    # 仅具备第一项、缺第二项 test_no_btf_import：仍 FAIL missing_evidence
+    cases = _sc_junit_for(sc, 1)
+    assert len(cases) == 2
+    item2 = _sc_item(sc.evaluate(_selfcheck_payload(junit=cases[:1])), 1)
+    assert item2["status"] == "FAIL"
+    assert item2["reason_code"] == "missing_evidence"
+    assert "test_no_btf_import" in item2["reason"]
+    # 两项齐备 → PASS（对照）
+    item3 = _sc_item(sc.evaluate(_selfcheck_payload(junit=cases)), 1)
+    assert item3["status"] == "PASS"
+
+
+def test_obs14_item6_extra_tables_from_config():
+    """OBS-20261217-14：item 6 extra_tables 取 config_effective.data.extra_tables。"""
+    from btf.analytics import selfcheck as sc
+
+    junit = _sc_junit_for(sc, 6)
+    payload = _selfcheck_payload(
+        junit=junit, data_cfg={"extra_tables": ["daily_basic", "margin_detail"]}
+    )
+    item = _sc_item(sc.evaluate(payload), 6)
+    assert item["status"] == "PASS"
+    assert item["metrics"]["extra_tables"] == ["daily_basic", "margin_detail"]
+    assert item["metrics"]["time_field"] == "available_at"
+    assert item["metrics"]["knowledge_time_mapping"] == "available_at≡knowledge_time"
+
+
+def test_obs14_item6_extra_tables_defaults_empty():
+    """OBS-20261217-14：缺省 / None → []（不回落硬编码三表）。"""
+    from btf.analytics import selfcheck as sc
+
+    junit = _sc_junit_for(sc, 6)
+    item = _sc_item(sc.evaluate(_selfcheck_payload(junit=junit)), 6)
+    assert item["status"] == "PASS"
+    assert item["metrics"]["extra_tables"] == []
+    item_none = _sc_item(
+        sc.evaluate(_selfcheck_payload(junit=junit, data_cfg={"extra_tables": None})), 6
+    )
+    assert item_none["metrics"]["extra_tables"] == []

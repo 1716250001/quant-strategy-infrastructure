@@ -635,6 +635,88 @@ class TestFailureAndDefaultPaths:
         assert len(parsed["items"]) == 30
 
 
+class TestOutForbiddenRoots:
+    """OBS-20261217-11：显式 --out 不得指向受管产物目录（rc=2）。"""
+
+    def test_explicit_out_in_managed_roots_rejected_rc2(self, tmp_path, capsys):
+        fx = _make_fixture(tmp_path)
+        cases = [
+            ("runs", fx["runs"] / "x.json"),
+            ("runs", fx["runs"] / RUN_ID / "x.json"),
+            ("signoff", fx["signoffs"] / "x.json"),
+            ("evidence", fx["ev"] / "x.json"),
+            ("ledger", fx["ledger"].parent / "x.json"),
+        ]
+        for label, target in cases:
+            rc = main(_args(fx, target))
+            err = capsys.readouterr().err
+            assert rc == 2, (label, target, err)
+            assert "--out 不得指向" in err
+            assert label in err
+            assert not target.exists()
+
+    def test_explicit_out_outside_roots_allowed(self, tmp_path, capsys):
+        fx = _make_fixture(tmp_path)
+        target = tmp_path / "report.json"
+        rc = main(_args(fx, target))
+        capsys.readouterr()
+        assert rc in (0, 1)
+        assert target.is_file()
+
+    def test_default_runs_root_forbidden(self, tmp_path, monkeypatch, capsys):
+        from btf.config import paths
+
+        fx = _make_fixture(tmp_path)
+        monkeypatch.setattr(paths, "RUNS_DIR", fx["runs"])
+        target = fx["runs"] / "runs" / "x.json"  # <runs_root>/runs/x.json
+        args = [
+            "selfcheck",
+            "--run",
+            str(fx["run_dir"]),  # 目录直传：不指定 --out-dir，走默认 RUNS_DIR
+            "--evidence-dir",
+            str(fx["ev"]),
+            "--signoff-dir",
+            str(fx["signoffs"]),
+            "--ledger",
+            str(fx["ledger"]),
+            "--as-of",
+            AS_OF,
+            "--out",
+            str(target),
+        ]
+        rc = main(args)
+        err = capsys.readouterr().err
+        assert rc == 2 and "--out 不得指向" in err and "runs" in err
+        assert not target.exists()
+
+    def test_default_out_unrestricted(self, tmp_path, monkeypatch, capsys):
+        import shutil
+
+        from btf.config import paths
+
+        fx = _make_fixture(tmp_path)
+        so_root = tmp_path / "signoff_default"
+        shutil.copytree(fx["signoffs"], so_root / RUN_ID)
+        monkeypatch.setattr(paths, "SELFCHECK_DIR", tmp_path / "selfcheck")
+        monkeypatch.setattr(paths, "SIGNOFF_DIR", so_root)
+        monkeypatch.setattr(paths, "EXPERIMENT_LOG_PATH", fx["ledger"])
+        args = [
+            "selfcheck",
+            "--run",
+            RUN_ID,
+            "--out-dir",
+            str(fx["runs"]),
+            "--evidence-dir",
+            str(fx["ev"]),
+            "--as-of",
+            AS_OF,
+        ]
+        rc = main(args)
+        capsys.readouterr()
+        assert rc == 0
+        assert (tmp_path / "selfcheck" / RUN_ID / "selfcheck_report.json").is_file()
+
+
 class TestReportInjection:
     def test_default_report_unchanged_and_opt_in_injection_idempotent(self, tmp_path, capsys):
         fx = _make_fixture(tmp_path)

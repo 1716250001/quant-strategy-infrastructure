@@ -108,9 +108,7 @@ def _non_empty_str(x):
 def _validate_factor_name(factor_name):
     """名称正则校验（拒路径分隔符/`..`/大写等），非法抛 ValueError。"""
     if not isinstance(factor_name, str) or not _FACTOR_NAME_RE.fullmatch(factor_name):
-        raise ValueError(
-            f"factor_name 必须匹配 {FACTOR_NAME_PATTERN}，收到 {factor_name!r}"
-        )
+        raise ValueError(f"factor_name 必须匹配 {FACTOR_NAME_PATTERN}，收到 {factor_name!r}")
 
 
 def _version_pattern(factor_name):
@@ -392,9 +390,7 @@ def load_factor_value(
         for table, saved in saved_src.items():
             cur = current.get(table, {})
             saved = saved or {}
-            changed = [
-                k for k in ("rows", "max_ann_date", "digest") if saved.get(k) != cur.get(k)
-            ]
+            changed = [k for k in ("rows", "max_ann_date", "digest") if saved.get(k) != cur.get(k)]
             if changed:
                 diffs.append(f"{table}[{','.join(changed)}]")
         if diffs:
@@ -776,13 +772,9 @@ def resolve_factor_version(factor_name, version=None, *, root=None) -> str:
         )
     versions = list_factor_versions(factor_name, root=root)
     if not isinstance(version, str) or not _version_pattern(factor_name).fullmatch(version):
-        raise ValueError(
-            f"resolve_factor_version: 非法版本 {version!r}（可用版本: {versions}）"
-        )
+        raise ValueError(f"resolve_factor_version: 非法版本 {version!r}（可用版本: {versions}）")
     if version not in versions:
-        raise ValueError(
-            f"resolve_factor_version: 未知版本 {version!r}（可用版本: {versions}）"
-        )
+        raise ValueError(f"resolve_factor_version: 未知版本 {version!r}（可用版本: {versions}）")
     return version
 
 
@@ -939,8 +931,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
                 field_problems.append(f"{key} 须为 dict")
         if isinstance(manifest.get("partitions"), dict):
             if not all(
-                isinstance(k, str) and isinstance(v, str)
-                for k, v in manifest["partitions"].items()
+                isinstance(k, str) and isinstance(v, str) for k, v in manifest["partitions"].items()
             ):
                 field_problems.append("partitions 须为 {文件名: sha256} 字符串映射")
         policy_obj = manifest.get("policy")
@@ -959,9 +950,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
     _record(
         "manifest_fields",
         not field_problems,
-        "manifest 必填字段齐备"
-        if not field_problems
-        else "manifest: " + "; ".join(field_problems),
+        "manifest 必填字段齐备" if not field_problems else "manifest: " + "; ".join(field_problems),
     )
 
     # 3. identity_matches_dir
@@ -974,9 +963,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
         if m_name != factor_name:
             ident_problems.append(f"manifest.factor_name={m_name!r} != 目录 {factor_name!r}")
         if m_ver != factor_version:
-            ident_problems.append(
-                f"manifest.factor_version={m_ver!r} != 目录 {factor_version!r}"
-            )
+            ident_problems.append(f"manifest.factor_version={m_ver!r} != 目录 {factor_version!r}")
         if not (isinstance(m_name, str) and _FACTOR_NAME_RE.fullmatch(m_name)):
             ident_problems.append(f"manifest.factor_name={m_name!r} 不匹配名称正则")
         if not (
@@ -994,9 +981,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
     )
 
     # 4. partitions_match_disk
-    disk_files = (
-        sorted(p.name for p in vdir.glob("year=*.parquet")) if vdir.is_dir() else []
-    )
+    disk_files = sorted(p.name for p in vdir.glob("year=*.parquet")) if vdir.is_dir() else []
     tmp_files = sorted(p.name for p in vdir.glob("*.tmp-*")) if vdir.is_dir() else []
     manifest_parts = (
         manifest.get("partitions")
@@ -1037,8 +1022,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
             expected = manifest_parts[fname]
             if actual != expected:
                 sha_problems.append(
-                    f"{fname}: sha256 不符（manifest={str(expected)[:12]}… "
-                    f"actual={actual[:12]}…）"
+                    f"{fname}: sha256 不符（manifest={str(expected)[:12]}… actual={actual[:12]}…）"
                 )
     sha_ok = not sha_problems
     _record(
@@ -1139,7 +1123,9 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
     if data is None or "available_at" not in data.columns:
         _record("available_at_open_day", False, "available_at: 数据不可用")
     else:
-        not_open = sorted({str(x) for x in data["available_at"].tolist() if str(x) not in open_days})
+        not_open = sorted(
+            {str(x) for x in data["available_at"].tolist() if str(x) not in open_days}
+        )
         _record(
             "available_at_open_day",
             not not_open,
@@ -1189,9 +1175,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
         _record(
             "value_finite",
             n_bad == 0,
-            "value 全为有限数值"
-            if n_bad == 0
-            else f"value: {n_bad} 行为 NaN/inf/不可转数值",
+            "value 全为有限数值" if n_bad == 0 else f"value: {n_bad} 行为 NaN/inf/不可转数值",
         )
 
     # 11. pk_unique
@@ -1217,9 +1201,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
         schema_problems = []
         cols = list(data.columns)
         if len(cols) != len(FACTOR_VALUE_COLUMNS) or set(cols) != set(FACTOR_VALUE_COLUMNS):
-            schema_problems.append(
-                f"列集 {cols} != 契约 8 列 {list(FACTOR_VALUE_COLUMNS)}"
-            )
+            schema_problems.append(f"列集 {cols} != 契约 8 列 {list(FACTOR_VALUE_COLUMNS)}")
         else:
             if str(data["value"].dtype) != "float64":
                 schema_problems.append(f"value dtype={data['value'].dtype} != float64")
@@ -1235,9 +1217,7 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
                 for c in ("factor_name", "factor_version"):
                     bad_mask = (data[c].astype("string") != manifest.get(c)).fillna(True)
                     if bool(bad_mask.any()):
-                        schema_problems.append(
-                            f"{c}: {int(bad_mask.sum())} 行 != manifest.{c}"
-                        )
+                        schema_problems.append(f"{c}: {int(bad_mask.sum())} 行 != manifest.{c}")
         _record(
             "schema_columns_dtypes",
             not schema_problems,
@@ -1335,8 +1315,10 @@ def validate_factor_value(factor_name, factor_version, *, root=None, market_root
     ok = all(c["ok"] for c in checks)
     if data is not None:
         rows_out = len(data)
-    elif m_ok and isinstance(manifest.get("rows"), int) and not isinstance(
-        manifest.get("rows"), bool
+    elif (
+        m_ok
+        and isinstance(manifest.get("rows"), int)
+        and not isinstance(manifest.get("rows"), bool)
     ):
         rows_out = manifest["rows"]
     else:

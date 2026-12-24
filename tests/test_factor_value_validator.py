@@ -199,9 +199,7 @@ def _failed_ids(result):
 
 def _snapshot(root):
     root = Path(root)
-    return {
-        p.relative_to(root).as_posix(): _sha(p) for p in sorted(root.rglob("*")) if p.is_file()
-    }
+    return {p.relative_to(root).as_posix(): _sha(p) for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 # ============================================================
@@ -245,9 +243,7 @@ def test_u2_validate_positive_synthetic(tmp_path):
     market = _make_market(tmp_path)
     out = tmp_path / "fv"
     _write(_rows(), out)
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is True, res["errors"]
     assert len(res["checks"]) == 15
     assert all(c["ok"] for c in res["checks"])
@@ -273,9 +269,7 @@ def test_u3_partition_tampering_detected(tmp_path):
     part = pd.read_parquet(part_path)
     part.loc[0, "value"] = float(part.loc[0, "value"]) + 1.0
     part.to_parquet(part_path, index=False)
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out1, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out1, market_root=market)
     assert res["ok"] is False
     assert res["sha_ok"] is False
     assert _failed_ids(res) == {"partition_sha256"}
@@ -287,9 +281,7 @@ def test_u3_partition_tampering_detected(tmp_path):
     out2 = tmp_path / "fv_missing"
     vdir2, _ = _write_raw(out2, pd.DataFrame(_rows()))
     (vdir2 / "year=2024.parquet").unlink()
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out2, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out2, market_root=market)
     assert res["ok"] is False
     assert "partitions_match_disk" in _failed_ids(res)
     assert any("缺分区" in e and "year=2024.parquet" in e for e in res["errors"])
@@ -298,9 +290,7 @@ def test_u3_partition_tampering_detected(tmp_path):
     out3 = tmp_path / "fv_extra"
     vdir3, _ = _write_raw(out3, pd.DataFrame(_rows()))
     shutil.copy(vdir3 / "year=2025.parquet", vdir3 / "year=2026.parquet")
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out3, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out3, market_root=market)
     assert res["ok"] is False
     assert "partitions_match_disk" in _failed_ids(res)
     assert any("多余分区" in e and "year=2026.parquet" in e for e in res["errors"])
@@ -309,9 +299,7 @@ def test_u3_partition_tampering_detected(tmp_path):
     out4 = tmp_path / "fv_tmp"
     vdir4, _ = _write_raw(out4, pd.DataFrame(_rows()))
     (vdir4 / ".year=2025.parquet.tmp-deadbeef").write_bytes(b"x")
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out4, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out4, market_root=market)
     assert res["ok"] is False
     assert "partitions_match_disk" in _failed_ids(res)
     assert any("临时残留" in e for e in res["errors"])
@@ -331,9 +319,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     (vdir / "_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "rows_and_range" in _failed_ids(res)
     assert any(e.startswith("rows_and_range:") and "rows" in e for e in res["errors"])
@@ -341,9 +327,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     # ② 主键重复
     out = tmp_path / "fv_dup"
     _write_raw(out, pd.DataFrame([*base, dict(base[0])]))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"pk_unique"}
 
@@ -352,9 +336,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     nan_rows = [dict(r) for r in base]
     nan_rows[0]["value"] = float("nan")
     _write_raw(out, pd.DataFrame(nan_rows))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"value_finite"}
 
@@ -362,9 +344,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     out = tmp_path / "fv_extra_col"
     extra_rows = [dict(r, extra_col=1.0) for r in base]
     _write_raw(out, pd.DataFrame(extra_rows))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "schema_columns_dtypes" in _failed_ids(res)
     assert any("列集" in e for e in res["errors"])
@@ -373,9 +353,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     out = tmp_path / "fv_dtype"
     dtype_rows = [dict(r, value=str(r["value"])) for r in base]
     _write_raw(out, pd.DataFrame(dtype_rows), cast=False)
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "schema_columns_dtypes" in _failed_ids(res)
     assert any("value dtype" in e for e in res["errors"])
@@ -387,9 +365,7 @@ def test_u4_manifest_and_data_contract_violations(tmp_path):
     (vdir / "_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"rows_and_range"}
     assert any("available_at_range" in e for e in res["errors"])
@@ -404,9 +380,7 @@ def test_u5_date_calendar_and_order_violations(tmp_path):
     # ① value_dt 非法日历日 20261332
     out = tmp_path / "fv_bad_vdt"
     _write_raw(out, pd.DataFrame(_rows(dates=[("20261332", "20260105")])))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "date_calendar_valid" in _failed_ids(res)
     assert any("20261332" in e for e in res["errors"])
@@ -414,9 +388,7 @@ def test_u5_date_calendar_and_order_violations(tmp_path):
     # ② available_at 非法日历日 20261332
     out = tmp_path / "fv_bad_avail"
     _write_raw(out, pd.DataFrame(_rows(dates=[("20241231", "20261332")])))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "date_calendar_valid" in _failed_ids(res)
     assert any(e.startswith("date_calendar_valid:") for e in res["errors"])
@@ -424,9 +396,7 @@ def test_u5_date_calendar_and_order_violations(tmp_path):
     # ③ available_at < value_dt（20250627 周五开市日 < 20250630）
     out = tmp_path / "fv_order"
     _write_raw(out, pd.DataFrame(_rows(dates=[("20250630", "20250627")])))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"available_at_order"}
     assert any("available_at < value_dt" in e for e in res["errors"])
@@ -434,9 +404,7 @@ def test_u5_date_calendar_and_order_violations(tmp_path):
     # ④ trade_date_eod 时 available_at != value_dt
     out = tmp_path / "fv_eod"
     _write_raw(out, pd.DataFrame(_rows(dates=[("20250630", "20250701")])), rule="trade_date_eod")
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"available_at_order"}
     assert any("trade_date_eod" in e for e in res["errors"])
@@ -444,9 +412,7 @@ def test_u5_date_calendar_and_order_violations(tmp_path):
     # ⑤ 非 SSE 开市日（20250104 周六，合法日历日但不在 trade_cal）
     out = tmp_path / "fv_closed"
     _write_raw(out, pd.DataFrame(_rows(dates=[("20241231", "20250104")])))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"available_at_open_day"}
     assert any("20250104" in e for e in res["errors"])
@@ -463,9 +429,7 @@ def test_u6_manifest_and_policy_violations(tmp_path):
     out = tmp_path / "fv_nomani"
     vdir, _ = _write_raw(out, pd.DataFrame(base))
     (vdir / "_manifest.json").unlink()
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "manifest_exists" in _failed_ids(res)
 
@@ -473,9 +437,7 @@ def test_u6_manifest_and_policy_violations(tmp_path):
     out = tmp_path / "fv_badjson"
     vdir, _ = _write_raw(out, pd.DataFrame(base))
     (vdir / "_manifest.json").write_text("{not json", encoding="utf-8")
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "manifest_exists" in _failed_ids(res)
     assert any(e.startswith("manifest_exists:") and "_manifest.json" in e for e in res["errors"])
@@ -487,21 +449,15 @@ def test_u6_manifest_and_policy_violations(tmp_path):
     (vdir / "_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert "manifest_fields" in _failed_ids(res)
     assert any("built_at" in e for e in res["errors"])
 
     # ④ source_table 不在 manifest.source_tables
     out = tmp_path / "fv_srctable"
-    _write_raw(
-        out, pd.DataFrame([dict(r, source_table="other_table") for r in base])
-    )
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    _write_raw(out, pd.DataFrame([dict(r, source_table="other_table") for r in base]))
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"source_table_in_manifest"}
     assert any("other_table" in e for e in res["errors"])
@@ -511,30 +467,22 @@ def test_u6_manifest_and_policy_violations(tmp_path):
     mixed = [dict(r) for r in base]
     mixed[0]["db_version"] = "MD-20261220.9"
     _write_raw(out, pd.DataFrame(mixed))
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"db_version_consistent"}
 
     # ⑥ 规则不在枚举
     out = tmp_path / "fv_rule"
     _write_raw(out, pd.DataFrame(base), rule="ann_date_t0")
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"available_at_rule_valid"}
     assert any("ann_date_t0" in e for e in res["errors"])
 
     # ⑦ revision_policy 与 REVISION_POLICY 不一致
     out = tmp_path / "fv_revpolicy"
-    _write_raw(
-        out, pd.DataFrame(base), revision_policy={"fina_indicator": "bogus_policy"}
-    )
-    res = fv.validate_factor_value(
-        "probe_factor", "probe_factor.v1", root=out, market_root=market
-    )
+    _write_raw(out, pd.DataFrame(base), revision_policy={"fina_indicator": "bogus_policy"})
+    res = fv.validate_factor_value("probe_factor", "probe_factor.v1", root=out, market_root=market)
     assert res["ok"] is False
     assert _failed_ids(res) == {"available_at_rule_valid"}
     assert any("revision_policy" in e for e in res["errors"])
@@ -600,12 +548,18 @@ def test_u8_version_listing_resolution_and_load(tmp_path):
     market = _make_market(tmp_path)
     out = tmp_path / "fv"
     v1 = _rows("roe_yearly", "roe_yearly.v1")
-    v2 = [dict(r, value=100.0 + i) for i, r in enumerate(
-        _rows("roe_yearly", "roe_yearly.v2", dates=[("20241231", "20250102")])
-    )]
-    v10 = [dict(r, value=200.0 + i) for i, r in enumerate(
-        _rows("roe_yearly", "roe_yearly.v10", dates=[("20241231", "20250102")])
-    )]
+    v2 = [
+        dict(r, value=100.0 + i)
+        for i, r in enumerate(
+            _rows("roe_yearly", "roe_yearly.v2", dates=[("20241231", "20250102")])
+        )
+    ]
+    v10 = [
+        dict(r, value=200.0 + i)
+        for i, r in enumerate(
+            _rows("roe_yearly", "roe_yearly.v10", dates=[("20241231", "20250102")])
+        )
+    ]
     for ver, rows in (
         ("roe_yearly.v1", v1),
         ("roe_yearly.v2", v2),
@@ -795,7 +749,9 @@ def test_u9_asof_boundary_and_latest_per_sym(tmp_path):
 def test_u10_future_injection_invariant_load_factor(tmp_path):
     market = _make_market(tmp_path)
     out = tmp_path / "fv"
-    rows = _rows("roe_yearly", "roe_yearly.v1", dates=[("20241231", "20250102"), ("20250630", "20250801")])
+    rows = _rows(
+        "roe_yearly", "roe_yearly.v1", dates=[("20241231", "20250102"), ("20250630", "20250801")]
+    )
     fv.write_factor_value(
         pd.DataFrame(rows),
         factor_name="roe_yearly",
@@ -805,9 +761,7 @@ def test_u10_future_injection_invariant_load_factor(tmp_path):
         root=str(out),
     )
     t = "20250630"
-    before = fv.load_factor(
-        "roe_yearly", t, version="roe_yearly.v1", root=out, market_root=market
-    )
+    before = fv.load_factor("roe_yearly", t, version="roe_yearly.v1", root=out, market_root=market)
     assert len(before) == 2
     assert set(before["value_dt"].astype(str)) == {"20241231"}
 
@@ -1193,7 +1147,9 @@ def test_v1_cli_exit_codes(tmp_path, capsys):
     assert "[ok]" in captured.out
 
     # 校验失败 rc=1；--json stdout 仍为 JSON、错误进 stderr
-    (out / "factor_name=probe_factor" / "factor_version=probe_factor.v1" / "year=2025.parquet").unlink()
+    (
+        out / "factor_name=probe_factor" / "factor_version=probe_factor.v1" / "year=2025.parquet"
+    ).unlink()
     rc = vcli.main(
         [
             "--factor",
@@ -1282,7 +1238,9 @@ def test_v1_cli_exit_codes(tmp_path, capsys):
     assert "trade_cal" in captured.err
 
     # 默认版本取 registry：已注册因子 roe_yearly（tmp 根无产物 → rc=1，version 为 registry 默认）
-    rc = vcli.main(["--factor", "roe_yearly", "--root", str(out), "--market-root", str(market), "--json"])
+    rc = vcli.main(
+        ["--factor", "roe_yearly", "--root", str(out), "--market-root", str(market), "--json"]
+    )
     captured = capsys.readouterr()
     assert rc == 1
     payload = json.loads(captured.out)

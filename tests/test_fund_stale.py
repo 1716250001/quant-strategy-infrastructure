@@ -43,9 +43,7 @@ def _det(**tables):
 def _tbl(reg, ev=None, count=None, late=None, late_ev=None):
     entry = {
         "source_empty": list(reg),
-        "source_empty_evidence": (
-            ev if ev is not None else {c: {"probe_rows": 0} for c in reg}
-        ),
+        "source_empty_evidence": (ev if ev is not None else {c: {"probe_rows": 0} for c in reg}),
         "source_late_start": list(late or []),
     }
     if late_ev is not None:

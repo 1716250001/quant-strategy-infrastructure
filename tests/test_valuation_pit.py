@@ -21,6 +21,7 @@ DB_SCHEMA = {
     "turnover_rate": "float64",
     "turnover_rate_f": "float64",
     "dv_ttm": "float64",
+    "circ_mv": "float64",
 }
 
 EXPECTED_COLUMNS = [
@@ -33,6 +34,7 @@ EXPECTED_COLUMNS = [
     "turnover_rate",
     "turnover_rate_f",
     "dv_ttm",
+    "circ_mv",
 ]
 
 
@@ -62,6 +64,7 @@ def _row(
     turnover_rate=1.0,
     turnover_rate_f=2.0,
     dv_ttm=2.0,
+    circ_mv=50.0,
 ):
     return {
         "ts_code": code,
@@ -72,6 +75,7 @@ def _row(
         "turnover_rate": turnover_rate,
         "turnover_rate_f": turnover_rate_f,
         "dv_ttm": dv_ttm,
+        "circ_mv": circ_mv,
     }
 
 
@@ -110,7 +114,15 @@ def test_db2_real_anchor():
     df = reader.read_daily_basic_pit(
         "000001.SZ",
         "20261216",
-        fields=["pe_ttm", "pb", "total_mv", "turnover_rate", "turnover_rate_f", "dv_ttm"],
+        fields=[
+            "pe_ttm",
+            "pb",
+            "total_mv",
+            "turnover_rate",
+            "turnover_rate_f",
+            "dv_ttm",
+            "circ_mv",
+        ],
     )
     assert list(df.columns) == EXPECTED_COLUMNS
     assert not df.empty
@@ -125,6 +137,16 @@ def test_db2_real_anchor():
     assert float(last["turnover_rate_f"]) == pytest.approx(1.401)
     # REQ-20261217-02：dv_ttm 进白名单；百分数原值（不换算）
     assert float(last["dv_ttm"]) == pytest.approx(5.1392)
+    # REQ-20261223-05：circ_mv 进白名单；万元→元（×10000），实读 @20260105 锚点
+    df_jan = reader.read_daily_basic_pit("000001.SZ", "20260105", fields=["circ_mv"])
+    assert list(df_jan.columns) == [
+        "ts_code",
+        "trade_date",
+        "available_at",
+        "circ_mv",
+    ]
+    assert str(df_jan.iloc[-1]["trade_date"]) == "20260105"
+    assert float(df_jan.iloc[-1]["circ_mv"]) == pytest.approx(223_164_407_510.0, rel=1e-12)
     assert bool((df["trade_date"] <= "20261216").all())
     dates = list(df["trade_date"].astype(str))
     assert dates == sorted(dates)
@@ -175,6 +197,7 @@ def test_db5_missing_semantics_and_units(tmp_path):
                 total_mv=100.0,
                 turnover_rate=0.0,
                 turnover_rate_f=0.0,
+                circ_mv=50.0,
             ),
             _row(
                 "000001.SZ",
@@ -184,12 +207,11 @@ def test_db5_missing_semantics_and_units(tmp_path):
                 total_mv=None,
                 turnover_rate=None,
                 turnover_rate_f=None,
+                circ_mv=None,
             ),
         ],
     )
-    df = reader.read_daily_basic_pit(
-        "000001.SZ", "20260131", start_date="20260101", root=root
-    )
+    df = reader.read_daily_basic_pit("000001.SZ", "20260131", start_date="20260101", root=root)
     assert list(df.columns) == EXPECTED_COLUMNS
     assert len(df) == 2
     r0, r1 = df.iloc[0], df.iloc[1]
@@ -201,6 +223,9 @@ def test_db5_missing_semantics_and_units(tmp_path):
     assert float(r1["pe_ttm"]) == -3.0  # 负值不剔除
     assert pd.isna(r1["total_mv"])
     assert pd.isna(r1["turnover_rate_f"])  # 缺值保留行位
+    # REQ-20261223-05：circ_mv 同样 万元→元 ×10000；缺值保留行位
+    assert float(r0["circ_mv"]) == pytest.approx(500_000.0)
+    assert pd.isna(r1["circ_mv"])
     assert bool((df["available_at"] == df["trade_date"]).all())
 
 
@@ -212,9 +237,7 @@ def test_db6_fail_loud(tmp_path):
     r1 = str(tmp_path / "r1")
     _write_db_year(r1, 2025, [_row("000001.SZ", "20250102")])
     with pytest.raises(reader.PITPartitionMissingError, match="2026"):
-        reader.read_daily_basic_pit(
-            "000001.SZ", "20260430", start_date="20250101", root=r1
-        )
+        reader.read_daily_basic_pit("000001.SZ", "20260430", start_date="20250101", root=r1)
 
     # 年文件缺列
     r2 = str(tmp_path / "r2")
@@ -233,17 +256,13 @@ def test_db6_fail_loud(tmp_path):
         [_row("000001.SZ", "20260105"), _row("000001.SZ", "20260105", pe_ttm=11.0)],
     )
     with pytest.raises(reader.PITDataIntegrityError, match="重复"):
-        reader.read_daily_basic_pit(
-            "000001.SZ", "20261231", start_date="20260601", root=r3
-        )
+        reader.read_daily_basic_pit("000001.SZ", "20261231", start_date="20260601", root=r3)
 
     # 非法 trade_date
     r4 = str(tmp_path / "r4")
     _write_db_year(r4, 2026, [_row("000001.SZ", "20261340")])
     with pytest.raises(reader.PITDataIntegrityError, match="trade_date"):
-        reader.read_daily_basic_pit(
-            "000001.SZ", "20260131", start_date="20260101", root=r4
-        )
+        reader.read_daily_basic_pit("000001.SZ", "20260131", start_date="20260101", root=r4)
 
 
 # ============================================================
@@ -254,15 +273,11 @@ def test_db7_future_injection_invariant(tmp_path):
     rows = [_row("000001.SZ", "20260105"), _row("000001.SZ", "20260106")]
     _write_db_year(str(root), 2026, rows)
     t = "20260106"
-    before = reader.read_daily_basic_pit(
-        "000001.SZ", t, start_date="20260101", root=str(root)
-    )
+    before = reader.read_daily_basic_pit("000001.SZ", t, start_date="20260101", root=str(root))
     assert not before.empty
 
     _write_db_year(str(root), 2026, [*rows, _row("000001.SZ", "20260107", pe_ttm=99.0)])
-    after_same = reader.read_daily_basic_pit(
-        "000001.SZ", t, start_date="20260101", root=str(root)
-    )
+    after_same = reader.read_daily_basic_pit("000001.SZ", t, start_date="20260101", root=str(root))
     pd.testing.assert_frame_equal(before, after_same)
 
     after_next = reader.read_daily_basic_pit(
@@ -287,9 +302,7 @@ def test_db8_start_date_clipping(tmp_path):
     _write_db_year(str(root), 2026, rows)  # 仅 2026 分区
 
     # start_date=20260601 ⇒ 期望年文件集合仅 {2026}，不因缺 1990–2025 误抛
-    df = reader.read_daily_basic_pit(
-        "000001.SZ", "20260630", start_date="20260601", root=str(root)
-    )
+    df = reader.read_daily_basic_pit("000001.SZ", "20260630", start_date="20260601", root=str(root))
     assert list(df["trade_date"].astype(str)) == ["20260601", "20260630"]
     assert list(df["pe_ttm"].astype(float)) == [2.0, 3.0]
 
@@ -313,9 +326,7 @@ def test_db9_as_of_before_partition_start_returns_empty(tmp_path):
     assert list(df.columns) == EXPECTED_COLUMNS
     assert df["total_mv"].dtype == "float64"
     # start_date 显式早于 1990 同样只受分区起点约束
-    df2 = reader.read_daily_basic_pit(
-        "000001.SZ", "19891231", start_date="19800101", root=root
-    )
+    df2 = reader.read_daily_basic_pit("000001.SZ", "19891231", start_date="19800101", root=root)
     assert df2.empty
     assert list(df2.columns) == EXPECTED_COLUMNS
 
@@ -334,9 +345,7 @@ def test_db10_dv_ttm_no_conversion_and_pushdown_isolation(tmp_path):
             _row("000001.SZ", "20260106", total_mv=110.0, dv_ttm=None),
         ],
     )
-    df = reader.read_daily_basic_pit(
-        "000001.SZ", "20260131", start_date="20260101", root=root
-    )
+    df = reader.read_daily_basic_pit("000001.SZ", "20260131", start_date="20260101", root=root)
     assert list(df["trade_date"].astype(str)) == ["20260105", "20260106"]
     assert float(df.iloc[0]["dv_ttm"]) == pytest.approx(5.1392)  # 原值，不 ×10000
     assert float(df.iloc[0]["total_mv"]) == pytest.approx(1_000_000.0)

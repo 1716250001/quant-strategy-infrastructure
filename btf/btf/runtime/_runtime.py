@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import logging
+import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -40,10 +41,12 @@ from btf.data.daily_basic import DailyBasicLoader
 from btf.data.fundamentals_pit import FundamentalPitLoader
 from btf.data.index_prices import IndexPriceLoader
 from btf.data.industry import IndustryLoader
+from btf.data.margin import MarginLoader
 from btf.data.memory import MemoryFeed  # noqa: F401  # 类型注记
 from btf.data.moneyflow import MoneyflowLoader
 from btf.data.stk_holdertrade import StkHoldertradeLoader
 from btf.data.top_list import TopListLoader
+from btf.data.unlock import UnlockLoader
 from btf.data.valuation import IndexValuationLoader
 from btf.domain.contracts import CONTRACT_VERSION
 from btf.domain.orders import Fee, Fill, OrderSide
@@ -232,6 +235,10 @@ class BTFRuntime:
         #: `index_series` 模块 docstring「不造私有缓存」的声明不符。
         #: max_entries=16：覆盖十年基准区间逐年谓词下推条目且不触发 FIFO 淘汰。
         self._data_store: Any = None
+        #: 解禁外部缓存装载器（REQ-20261223-05 U3-C）：装配期解析一次并缓存
+        #: （未声明且无 env 覆盖 → None，零读盘）。生效值回写 config 留痕。
+        self.unlock_loader: UnlockLoader | None = None
+        self._unlock_loader_resolved: bool = False
 
     # ── ① 配置 ──
     def load_config(
@@ -353,6 +360,10 @@ class BTFRuntime:
         # C-2（19 号 §163）：feed↔标的路由校验——必须在宇宙解析之后、
         # 数据版本门禁之前；不匹配即 ConfigError（不悄悄改 daily_table）。
         self._guard_feed_routing()
+        # **REQ-20261223-05 U3-C**：解禁外部缓存装配（声明/ env 覆盖 → 校验 +
+        # preflight fail-closed；生效值回写 config，随 manifest config_effective/
+        # config_hash 留痕）。未声明且无覆盖 → None（零读盘）。
+        self._ensure_unlock_loader()
         self._guard_dataset_version(period)
 
         # §172（19 号）口径披露：`is_suspended` 判定版本——事后可判定某 run
@@ -891,6 +902,12 @@ class BTFRuntime:
         # run 级单例（构造零 IO；未使用新访问器的策略/配置零额外读盘）。
         top_list_loader = TopListLoader(root=_root)
         holder_trade_loader = StkHoldertradeLoader(root=_root)
+        # **REQ-20261223-05 U3**：策略层两融/解禁访问器的装载器——同型 run 级
+        # 单例（构造零 IO）。解禁外部缓存：未声明且无 env 覆盖 → None（零读盘）；
+        # 声明（config 或 BTFTOOL_UNLOCK_CACHE_PATH/SHA256 覆盖）→ 校验 + preflight
+        # fail-closed（UnlockDataError 透传）；生效值回写 config 随 manifest 留痕。
+        margin_loader = MarginLoader(root=_root)
+        unlock_loader = self._ensure_unlock_loader()
         engine = Engine(
             self.feed,
             self.strategy,
@@ -919,8 +936,66 @@ class BTFRuntime:
             industry_loader=industry_loader,
             top_list_loader=top_list_loader,
             holder_trade_loader=holder_trade_loader,
+            margin_loader=margin_loader,
+            unlock_loader=unlock_loader,
         )
         return engine.run()
+
+    def _ensure_unlock_loader(self) -> UnlockLoader | None:
+        """解禁外部缓存装载器（装配期解析一次；幂等）。"""
+        if not self._unlock_loader_resolved:
+            self.unlock_loader = self._build_unlock_loader()
+            self._unlock_loader_resolved = True
+        return self.unlock_loader
+
+    def _build_unlock_loader(self) -> UnlockLoader | None:
+        """解禁外部缓存装配（REQ-20261223-05 U3-C；声明即读盘 / fail-closed）。
+
+        读取 `data.unlock_cache` 后套 `BTFTOOL_UNLOCK_CACHE_PATH` /
+        `BTFTOOL_UNLOCK_CACHE_SHA256` 覆盖（仅 `BTFTOOL_` 前缀）；未声明且无
+        env 覆盖 → None（零读盘、旧配置零影响）。声明时校验 dict/path/sha256
+        （非法 → ConfigError，文案含 `data.unlock_cache`）→ `UnlockLoader` →
+        `preflight()`（失败 `UnlockDataError` 透传）。生效值（含 env 覆盖）写回
+        `self.config["data"]["unlock_cache"]`，随 `config_effective`/`config_hash`
+        留痕。
+        """
+        data_cfg = (self.config or {}).get("data") or {}
+        raw_uc = data_cfg.get("unlock_cache")
+        env_path = os.environ.get("BTFTOOL_UNLOCK_CACHE_PATH")
+        env_sha = os.environ.get("BTFTOOL_UNLOCK_CACHE_SHA256")
+        override_path = env_path.strip() if isinstance(env_path, str) and env_path.strip() else None
+        override_sha = env_sha.strip() if isinstance(env_sha, str) and env_sha.strip() else None
+        if raw_uc is None and override_path is None and override_sha is None:
+            return None
+        if raw_uc is not None and not isinstance(raw_uc, dict):
+            raise ConfigError(
+                [f"data.unlock_cache 必须为对象（含 path 与 sha256），收到 {type(raw_uc).__name__}"]
+            )
+        effective: dict[str, Any] = dict(raw_uc or {})
+        if override_path is not None:
+            effective["path"] = override_path
+        if override_sha is not None:
+            effective["sha256"] = override_sha
+        path = effective.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ConfigError(
+                ["data.unlock_cache.path 必须是非空字符串（解禁缓存 parquet 文件路径）"]
+            )
+        sha = effective.get("sha256")
+        if (
+            not isinstance(sha, str)
+            or len(sha) != 64
+            or any(c not in "0123456789abcdef" for c in sha)
+        ):
+            raise ConfigError([f"data.unlock_cache.sha256 须为 64 位小写 hex 字符串，收到 {sha!r}"])
+        path = path.strip()
+        # 生效值写回配置（随 manifest `config_effective`/`config_hash` 留痕）
+        cfg_data = dict(self.config.get("data") or {})
+        cfg_data["unlock_cache"] = {"path": path, "sha256": sha}
+        self.config["data"] = cfg_data
+        loader = UnlockLoader(path, expected_sha256=sha)
+        loader.preflight()
+        return loader
 
     def _rules_version(self) -> str:
         """规则源版本指纹（H2：RulesProvider 提供；无 → "none"）。"""

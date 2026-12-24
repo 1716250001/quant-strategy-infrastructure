@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import os
 
 import pytest
 from btf.analytics import selfcheck as sc
@@ -204,6 +205,52 @@ class TestValidateSignoff:
     def test_not_object_rejected(self):
         res = sc.validate_signoff_record([], as_of=AS_OF, evidence_files=set())
         assert res["ok"] is False and res["reason_code"] == "invalid_signoff"
+
+    # ── OBS-20261217-10：evidence_root resolve containment ──
+    def test_obs10_legit_relative_path_passes(self, tmp_path):
+        root = tmp_path / "evidence"
+        root.mkdir()
+        (root / "capacity.json").write_text("{}", encoding="utf-8")
+        res = sc.validate_signoff_record(
+            _signoff(18, "risk", "WAIVED", evidence_path="capacity.json"),
+            as_of=AS_OF,
+            evidence_files={"capacity.json"},
+            evidence_root=root,
+        )
+        assert res["ok"] is True and res["reason_code"] is None
+
+    @pytest.mark.parametrize("bad", ["../x", "/etc/passwd", "C" + ":/x.json"])
+    def test_obs10_dotdot_and_absolute_still_rejected(self, tmp_path, bad):
+        root = tmp_path / "evidence"
+        root.mkdir()
+        res = sc.validate_signoff_record(
+            _signoff(18, "risk", "WAIVED", evidence_path=bad),
+            as_of=AS_OF,
+            evidence_files={"x", "x.json"},
+            evidence_root=root,
+        )
+        assert res["ok"] is False
+        assert res["reason_code"] == "invalid_evidence_path"
+
+    def test_obs10_symlink_escape_rejected(self, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.json").write_text("{}", encoding="utf-8")
+        root = tmp_path / "evidence"
+        root.mkdir()
+        try:
+            os.symlink(outside / "evil.json", root / "evil.json")
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"当前环境不支持符号链接：{exc}")
+        res = sc.validate_signoff_record(
+            _signoff(18, "risk", "WAIVED", evidence_path="evil.json"),
+            as_of=AS_OF,
+            evidence_files={"evil.json"},
+            evidence_root=root,
+        )
+        assert res["ok"] is False
+        assert res["reason_code"] == "invalid_evidence_path"
+        assert "越出" in res["message"]
 
 
 class TestSignoffEvaluation:

@@ -30,6 +30,7 @@ COLUMNS = (
     "turnover_rate",
     "turnover_rate_f",
     "dv_ttm",
+    "circ_mv",
 )
 
 
@@ -50,6 +51,7 @@ def _row(
     turnover_rate=1.0,
     turnover_rate_f=2.0,
     dv_ttm=2.0,
+    circ_mv=50.0,
 ):
     return {
         "ts_code": code,
@@ -60,6 +62,7 @@ def _row(
         "turnover_rate": turnover_rate,
         "turnover_rate_f": turnover_rate_f,
         "dv_ttm": dv_ttm,
+        "circ_mv": circ_mv,
     }
 
 
@@ -71,9 +74,12 @@ def test_constants_and_unit_conversion():
         "turnover_rate",
         "turnover_rate_f",
         "dv_ttm",
+        "circ_mv",
     )
     assert UNIT_FACTORS == {c.field: c.factor for c in DAILY_BASIC.conversions}
     assert UNIT_FACTORS["total_mv"] == 10000.0
+    # REQ-20261223-05：circ_mv 万元→元（×10000）
+    assert UNIT_FACTORS["circ_mv"] == 10000.0
     assert UNIT_FACTORS.get("dv_ttm", 1.0) == 1.0  # REQ-20261217-02：dv_ttm 不换算
     # REQ-20261222-01：turnover_rate_f 不换算（conversions 无新条目，缺省 ×1.0）
     assert "turnover_rate_f" not in UNIT_FACTORS
@@ -86,8 +92,24 @@ def test_construction_zero_io_and_cache_hits(tmp_path):
         2025,
         [
             _row("000002.SZ", "20250102", pe_ttm=77.0),  # 干扰行
-            _row("000001.SZ", "20250103", pe_ttm=5.0, pb=-1.0, total_mv=100.0, turnover_rate=0.0),
-            _row("000001.SZ", "20250102", pe_ttm=None, pb=0.5, total_mv=200.0, turnover_rate=2.0),
+            _row(
+                "000001.SZ",
+                "20250103",
+                pe_ttm=5.0,
+                pb=-1.0,
+                total_mv=100.0,
+                turnover_rate=0.0,
+                circ_mv=60.0,
+            ),
+            _row(
+                "000001.SZ",
+                "20250102",
+                pe_ttm=None,
+                pb=0.5,
+                total_mv=200.0,
+                turnover_rate=2.0,
+                circ_mv=None,
+            ),
         ],
     )
     loader = DailyBasicLoader(root=tmp_path)
@@ -112,6 +134,9 @@ def test_construction_zero_io_and_cache_hits(tmp_path):
     assert trf == (2.0, 2.0)
     _, dv = loader("000001.SZ", "dv_ttm")  # dv_ttm 原值不换算
     assert dv == (2.0, 2.0)
+    # REQ-20261223-05：circ_mv ×10000 → 元；缺值保留行位
+    _, cmv = loader("000001.SZ", "circ_mv")
+    assert cmv == (None, 600_000.0)
     # 无该 symbol 行 → ((), ())
     assert loader("510300.SH", "pe_ttm") == ((), ())
 

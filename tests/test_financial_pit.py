@@ -199,9 +199,7 @@ def test_u4_partition_missing_fail_loud(tmp_path):
 @pytest.mark.slow
 def test_u5_read_code_read_range_guard():
     with pytest.raises(ValueError, match="read_financial_pit"):
-        reader.read_code(
-            "fina_indicator", "000001.SZ", start_date="20260101", end_date="20260430"
-        )
+        reader.read_code("fina_indicator", "000001.SZ", start_date="20260101", end_date="20260430")
     with pytest.raises(ValueError, match="read_financial_pit"):
         reader.read_range("income", start_date="20260101", end_date="20260430")
 
@@ -406,9 +404,7 @@ def test_u8_real_negative_lag_exceptions():
         assert "20120119" not in set(ann["ann_date"].astype(str))
         assert "20121219" in set(ann["ann_date"].astype(str))
 
-        dx = reader.read_financial_pit(
-            table, "920185.BJ", "20130115", include_exceptions=True
-        )
+        dx = reader.read_financial_pit(table, "920185.BJ", "20130115", include_exceptions=True)
         ax = dx[dx["end_date"] == "20120930"]
         neg = ax[ax["ann_date"] == "20120119"]
         assert len(neg) == 1
@@ -507,13 +503,9 @@ def test_u9_pit_metadata_machine_readable():
 # ============================================================
 @pytest.mark.slow
 def test_u10_lookback_window():
-    short = reader.read_financial_pit(
-        "fina_indicator", "000001.SZ", "20260430", lookback_months=3
-    )
+    short = reader.read_financial_pit("fina_indicator", "000001.SZ", "20260430", lookback_months=3)
     assert (short["end_date"] != "20251231").all()
-    long = reader.read_financial_pit(
-        "fina_indicator", "000001.SZ", "20260430", lookback_months=15
-    )
+    long = reader.read_financial_pit("fina_indicator", "000001.SZ", "20260430", lookback_months=15)
     assert bool((long["end_date"] == "20251231").any())
 
 
@@ -562,3 +554,95 @@ def test_u11_unregistered_neg_lag_and_empty_ann_date(tmp_path, capsys):
     assert str(neg["exception_id"]) == "NEG_LAG_999999.SZ_20240630"
     # 空 ann_date 行 available_at 为空，不返回但仍告警计数
     assert "20240930" not in set(dfx["end_date"].astype(str))
+
+
+# ============================================================
+# OBS-20261216-01：异常行按 report_type 过滤时不静默剔除（stderr 告警）
+# ============================================================
+def test_obs01_exception_rows_other_report_type_warn(tmp_path, capsys):
+    root = str(tmp_path / "mkt")
+    rows = [
+        # 负滞后异常行，但口径为 report_type='2'（请求默认 '1'）→ 被过滤且告警
+        {
+            "ts_code": "999999.SZ",
+            "ann_date": "20240110",
+            "end_date": "20240630",
+            "report_type": "2",
+            "update_flag": "0",
+            "total_revenue": 1.0,
+        },
+        # 正常 '1' 口径行（应返回）
+        {
+            "ts_code": "999999.SZ",
+            "ann_date": "20250120",
+            "end_date": "20241231",
+            "report_type": "1",
+            "update_flag": "0",
+            "total_revenue": 3.0,
+        },
+    ]
+    _write_year(root, "income", 2023, [], THREE_SCHEMA)
+    _write_year(root, "income", 2024, rows, THREE_SCHEMA)
+    _write_year(root, "income", 2025, [], THREE_SCHEMA)
+    _write_cal(root)
+    capsys.readouterr()
+
+    dfx = reader.read_financial_pit(
+        "income",
+        "999999.SZ",
+        "20250131",
+        fields=["total_revenue"],
+        include_exceptions=True,
+        root=root,
+    )
+    err = capsys.readouterr().err
+    assert "report_type=1" in err
+    assert "1 行" in err
+    assert "不静默剔除" in err
+    assert "999999.SZ" in err
+    assert "20240630" in err
+    assert "'2'" in err
+    # 被过滤的 '2' 口径异常行不得进入返回集
+    assert dfx["end_date"].astype(str).tolist() == ["20241231"]
+
+
+def test_obs01_exception_row_same_report_type_no_warn(tmp_path, capsys):
+    root = str(tmp_path / "mkt")
+    rows = [
+        {
+            "ts_code": "999999.SZ",
+            "ann_date": "20240110",
+            "end_date": "20240630",
+            "report_type": "1",
+            "update_flag": "0",
+            "total_revenue": 1.0,
+        },
+        {
+            "ts_code": "999999.SZ",
+            "ann_date": "20250120",
+            "end_date": "20241231",
+            "report_type": "1",
+            "update_flag": "0",
+            "total_revenue": 3.0,
+        },
+    ]
+    _write_year(root, "income", 2023, [], THREE_SCHEMA)
+    _write_year(root, "income", 2024, rows, THREE_SCHEMA)
+    _write_year(root, "income", 2025, [], THREE_SCHEMA)
+    _write_cal(root)
+    capsys.readouterr()
+
+    dfx = reader.read_financial_pit(
+        "income",
+        "999999.SZ",
+        "20250131",
+        fields=["total_revenue"],
+        include_exceptions=True,
+        root=root,
+    )
+    err = capsys.readouterr().err
+    assert "不静默剔除" not in err
+    assert "report_type" not in err
+    assert set(dfx["end_date"].astype(str)) == {"20240630", "20241231"}
+    neg = dfx[dfx["end_date"] == "20240630"].iloc[0]
+    assert bool(neg["pit_ok"]) is False

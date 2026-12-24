@@ -34,8 +34,7 @@ TEMP_DIR = os.path.join(
 LOG_DIR = os.path.join(PROJECT_DIR, "数据", "logs")  # 盘中监控日志
 SIGNALS_DIR = os.path.join(PROJECT_DIR, "数据", "signals")  # 盘中信号持久化
 FACTOR_VALUE_DIR = os.path.abspath(
-    os.environ.get("CHICHAO_FACTOR_VALUE_DIR")
-    or os.path.join(PROJECT_DIR, "数据", "factor_value")
+    os.environ.get("CHICHAO_FACTOR_VALUE_DIR") or os.path.join(PROJECT_DIR, "数据", "factor_value")
 )  # 因子值库（REQ-20261215-01）；项目根数据区，不入 git、不落 D:\全量数据
 
 # 全量市场数据子目录 (market_data 下)
@@ -66,8 +65,7 @@ INGEST_REGISTRY_PATH = os.path.abspath(
 )
 # G4：raw_snapshots 根（YYYYMMDD/<table>/<batch_id>.jsonl.gz + manifest.jsonl）
 RAW_SNAPSHOTS_ROOT = os.path.abspath(
-    os.environ.get("CHICHAO_RAW_SNAPSHOTS_ROOT")
-    or os.path.join(DATA_ROOT, "raw_snapshots")
+    os.environ.get("CHICHAO_RAW_SNAPSHOTS_ROOT") or os.path.join(DATA_ROOT, "raw_snapshots")
 )
 # G4 保留天数（30–90 可配；默认 60）
 RAW_SNAPSHOT_KEEP_DAYS = int(os.environ.get("CHICHAO_RAW_SNAPSHOT_KEEP_DAYS", "60"))

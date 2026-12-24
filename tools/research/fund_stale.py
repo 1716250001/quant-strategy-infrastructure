@@ -143,9 +143,7 @@ def _drop_evidence(entry, codes):
         entry["source_empty_evidence"] = [
             x
             for x in ev
-            if not (
-                isinstance(x, dict) and str(x.get("ts_code") or x.get("code")) in codes
-            )
+            if not (isinstance(x, dict) and str(x.get("ts_code") or x.get("code")) in codes)
         ]
 
 
@@ -159,9 +157,7 @@ def _drop_late_evidence(entry, codes):
         entry["source_late_start_evidence"] = [
             x
             for x in ev
-            if not (
-                isinstance(x, dict) and str(x.get("ts_code") or x.get("code")) in codes
-            )
+            if not (isinstance(x, dict) and str(x.get("ts_code") or x.get("code")) in codes)
         ]
 
 

@@ -456,12 +456,13 @@ DB_AUDIT_PKEYS = {
 #   防 ACK 变成永久哑巴。新增项必须带 decided + reason + evidence + 两护栏。
 KEY_NARROW_ACK = {
     "index_global": {
-        "decided": "2026-11-09",
+        "decided": "2026-12-24",
         "reason": "行情修订／补值：同一指数同日被重拉后部分字段更新，keep='last' 取最新快照",
-        "evidence": "131 组同键多行（全在 2026 分区），整行完全相同 0；"
-        "差异 vol 97 / low 19 / swing 18 / close 15 / change 15 / high 14 / pct_chg 12 / open 1；"
-        "非空方向：后版更多 71 / 相同 60 / 更少 0",
-        "baseline_dup": 131,
+        "evidence": "298 组同键多行（全在 2026 分区），整行完全相同 0；"
+        "差异 vol 234 / low 41 / swing 39 / high 30 / close 23 / change 23 / "
+        "pct_chg 17 / pre_close 2 / open 1；"
+        "非空方向：后版更多 166 / 相同 132 / 更少 0",
+        "baseline_dup": 298,
         "alarm_ratio": 1.5,
     },
 }
@@ -724,10 +725,21 @@ NEGATIVE_LAG_EXCEPTIONS = (
 #     REQ-20261217-02 残留补全：+dv_ttm / +moneyflow）
 # ============================================================
 # daily_basic：T 日 EOD 收盘后可得（available_at = trade_date；on_close 可读 / on_open 当日拒）
-DAILY_BASIC_PIT_FIELDS = ("pe_ttm", "pb", "total_mv", "turnover_rate", "turnover_rate_f", "dv_ttm")
-DAILY_BASIC_TOTAL_MV_FACTOR = 10000.0   # 库内万元 → 对外元（与 btf tables_meta.DAILY_BASIC 契约一致）
-DAILY_BASIC_PARTITION_START = 1990     # 主库实测 37 分区 1990–2026
-DAILY_BASIC_START_DATE = "19901219"    # 表起点（与 btf tables_meta.DAILY_BASIC.start 一致）
+# REQ-20261223-05：+circ_mv（7 元组，同序；total_mv/circ_mv 万元→元 ×10000）
+DAILY_BASIC_PIT_FIELDS = (
+    "pe_ttm",
+    "pb",
+    "total_mv",
+    "turnover_rate",
+    "turnover_rate_f",
+    "dv_ttm",
+    "circ_mv",
+)
+DAILY_BASIC_TOTAL_MV_FACTOR = (
+    10000.0  # 库内万元 → 对外元（与 btf tables_meta.DAILY_BASIC 契约一致）
+)
+DAILY_BASIC_PARTITION_START = 1990  # 主库实测 37 分区 1990–2026
+DAILY_BASIC_START_DATE = "19901219"  # 表起点（与 btf tables_meta.DAILY_BASIC.start 一致）
 
 # moneyflow：T 日 EOD 收盘后可得（available_at = trade_date；on_close 可读 / on_open 当日拒）
 # 字段白名单 = 主库 18 个数值列；vol 手→股（×100）、amount 万元→元（×10000）
@@ -752,14 +764,20 @@ MONEYFLOW_PIT_FIELDS = (
     "net_mf_vol",
     "net_mf_amount",
 )
-MONEYFLOW_VOL_FACTOR = 100.0          # 库内手 → 对外股
-MONEYFLOW_AMOUNT_FACTOR = 10000.0     # 库内万元 → 对外元
-MONEYFLOW_PARTITION_START = 2008      # 主库实测 19 分区 2008–2026
-MONEYFLOW_START_DATE = "20080102"     # 表起点（与 btf tables_meta.MONEYFLOW.start 一致）
+MONEYFLOW_VOL_FACTOR = 100.0  # 库内手 → 对外股
+MONEYFLOW_AMOUNT_FACTOR = 10000.0  # 库内万元 → 对外元
+MONEYFLOW_PARTITION_START = 2008  # 主库实测 19 分区 2008–2026
+MONEYFLOW_START_DATE = "20080102"  # 表起点（与 btf tables_meta.MONEYFLOW.start 一致）
+
+# margin_detail（REQ-20261223-05 U3-E）：T 日 EOD 收盘后可得（available_at = trade_date）；
+# 字段白名单 = 主库 8 个数值列（全开，顺序冻结）；原值无换算（与 btf tables_meta.MARGIN 双源：CF2）
+MARGIN_PIT_FIELDS = ("rzye", "rqye", "rzmre", "rqyl", "rzche", "rqchl", "rqmcl", "rzrqye")
+MARGIN_PARTITION_START = 2012  # 主库实测 15 分区 2012–2026
+MARGIN_START_DATE = "20120104"  # 与 btf tables_meta.MARGIN.start 一致
 
 # 行业 L1 PIT（index_member_hist + index_classify；当前快照表禁止作历史源）
 INDUSTRY_PIT_LEVEL = "L1"
-INDUSTRY_PIT_SWITCH_DATE = "20211213"    # 申万2021 切换生效日（SW2021 新段判据）
+INDUSTRY_PIT_SWITCH_DATE = "20211213"  # 申万2021 切换生效日（SW2021 新段判据）
 INDUSTRY_PIT_SW2014_OUT_MAX = "20211210"  # SW2014 历史段最晚 out_date 上界
 
 # 营收增速因子（revenue_yoy.v1；source_table=income）

@@ -33,12 +33,8 @@ def main(argv=None):
         sys.stdout.reconfigure(errors="replace")
     except Exception:
         pass
-    parser = argparse.ArgumentParser(
-        description="构建 factor_value（roe_yearly / revenue_yoy）"
-    )
-    parser.add_argument(
-        "--factor", required=True, help="因子名（支持 roe_yearly / revenue_yoy）"
-    )
+    parser = argparse.ArgumentParser(description="构建 factor_value（roe_yearly / revenue_yoy）")
+    parser.add_argument("--factor", required=True, help="因子名（支持 roe_yearly / revenue_yoy）")
     parser.add_argument(
         "--version",
         default=None,

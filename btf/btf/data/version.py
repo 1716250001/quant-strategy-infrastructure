@@ -65,6 +65,9 @@ class DataVersionFingerprint:
     """多表合成指纹（manifest.data_version.content_hash 的来源）。"""
 
     tables: dict[str, TableFingerprint] = field(default_factory=dict)
+    #: 外部源内容摘要（如 `{"unlock_cache": "sha256:<64hex>"}`；REQ-20261223-05）。
+    #: 未声明时为空 dict → `digest` 与旧口径逐位一致。
+    external_sources: dict[str, str] = field(default_factory=dict)
 
     @property
     def digest(self) -> str:
@@ -76,6 +79,9 @@ class DataVersionFingerprint:
             h.update((tf.date_min or "").encode())
             h.update((tf.date_max or "").encode())
             h.update(tf.sample_hash.encode())
+        for name in sorted(self.external_sources):
+            h.update(name.encode())
+            h.update(self.external_sources[name].encode())
         return f"sha256:{h.hexdigest()[:16]}"
 
     def as_dict(self) -> dict[str, object]:
@@ -155,6 +161,7 @@ def compute(
     *,
     mode: str = "fast",
     years: Sequence[int] | None = None,
+    external_sources: dict[str, str] | None = None,
 ) -> DataVersionFingerprint:
     """计算多表指纹。
 
@@ -163,6 +170,9 @@ def compute(
     `years`（BB-1，19 号 §39.4「性能须实测」）：仅取**区间涉及的年文件**——
     回调方按回测区间传入，避免为 3 个月的回测指纹 36 年历史（启动开销与
     语义双收益：指纹只覆盖"实际用到的数据"）。`None` = 全量（原行为）。
+
+    `external_sources`（REQ-20261223-05）：外部源内容摘要（如解禁缓存 sha256）
+    透传至返回对象；空/None 时 `digest` 与旧口径逐位一致。
     """
     if mode not in ("meta", "fast", "full"):
         raise ValueError(f"mode 须为 meta|fast|full，得 {mode!r}")
@@ -224,4 +234,4 @@ def compute(
             date_max=date_max,
             sample_hash=sample_hash[:32],
         )
-    return DataVersionFingerprint(tables=out)
+    return DataVersionFingerprint(tables=out, external_sources=dict(external_sources or {}))

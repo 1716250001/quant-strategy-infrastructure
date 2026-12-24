@@ -296,8 +296,8 @@ def _atomic_write_parquet(df, path, schema=None):
     try:
         from tools.db.ingest_ts import maybe_record_stock_basic_write
 
-        maybe_record_stock_basic_write(str(path), int(len(df)))
-    except Exception as _ing_exc:  # noqa: BLE001
+        maybe_record_stock_basic_write(str(path), len(df))
+    except Exception as _ing_exc:
         print(
             f"[WARN] ingest_registry stock_basic 记录失败（不阻断）：{type(_ing_exc).__name__}: {_ing_exc}",
             file=sys.stderr,
@@ -739,7 +739,7 @@ def upsert_by_year(df, dir_path, date_col="trade_date", subset=None, sort_by=Non
                 "full_download",
                 batch_id=_raw_cap.get("batch_id"),
             )
-        except Exception as _ing_exc:  # noqa: BLE001
+        except Exception as _ing_exc:
             print(
                 f"[WARN] ingest_registry {_tbl_name} 记录失败（不阻断）：{type(_ing_exc).__name__}: {_ing_exc}",
                 file=sys.stderr,

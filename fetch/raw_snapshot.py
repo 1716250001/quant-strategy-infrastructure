@@ -24,7 +24,8 @@ import hashlib
 import io
 import json
 import os
-from datetime import date as _date, datetime, timezone
+from datetime import UTC, datetime
+from datetime import date as _date
 from pathlib import Path
 
 RAW_SNAPSHOT_TABLES = (
@@ -138,23 +139,23 @@ def _capture_time(now: object | None) -> tuple[str, str]:
     """返回 `(本地捕获日 YYYYMMDD, UTC ISO8601 秒精度 Z)`；now 可注入（测试）。"""
     if now is None:
         local = datetime.now()
-        utc = datetime.now(timezone.utc)
+        utc = datetime.now(UTC)
     elif isinstance(now, str):
         txt = now.strip()
         dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             local = dt
-            utc = dt.replace(tzinfo=timezone.utc)
+            utc = dt.replace(tzinfo=UTC)
         else:
             local = dt
-            utc = dt.astimezone(timezone.utc)
+            utc = dt.astimezone(UTC)
     elif isinstance(now, datetime):
         if now.tzinfo is None:
             local = now
-            utc = now.replace(tzinfo=timezone.utc)
+            utc = now.replace(tzinfo=UTC)
         else:
             local = now
-            utc = now.astimezone(timezone.utc)
+            utc = now.astimezone(UTC)
     else:
         raise RawSnapshotError(f"now 类型不支持：{type(now).__name__}")
     return local.strftime("%Y%m%d"), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -245,7 +246,7 @@ def capture_raw_df(
         }
     except RawSnapshotError:
         raise
-    except Exception as exc:  # noqa: BLE001 —— 统一包装为 fail-closed 错误
+    except Exception as exc:
         raise RawSnapshotError(f"{table} 捕获失败：{type(exc).__name__}: {exc}") from exc
 
 

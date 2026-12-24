@@ -13,7 +13,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -52,7 +52,7 @@ def _df():
 class TestCapture:
     def test_gzip_manifest_sha_rows_and_roundtrip(self, env):
         raw, _ = env
-        now = datetime(2026, 12, 19, 10, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 19, 10, 0, 0, tzinfo=UTC)
         info = rs.capture_raw_df("income", _df(), now=now, command="test")
         assert info is not None and info["rows"] == 3
         assert info["table"] == "income" and info["captured_at"] == "2026-12-19T10:00:00Z"
@@ -68,9 +68,16 @@ class TestCapture:
         assert len(lines) == 3
         rows = [json.loads(x) for x in lines]
         assert list(rows[0]) == ["ts_code", "end_date", "value", "note"]
-        assert rows[0] == {"ts_code": "000001.SZ", "end_date": "20260930", "value": 1.5, "note": "a"}
+        assert rows[0] == {
+            "ts_code": "000001.SZ",
+            "end_date": "20260930",
+            "value": 1.5,
+            "note": "a",
+        }
         assert rows[1]["value"] is None  # NaN → null（合法 JSON）
-        manifest_lines = (raw / "20261219" / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        manifest_lines = (
+            (raw / "20261219" / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        )
         m = json.loads(manifest_lines[-1])
         assert m == {
             "file": rel,
@@ -83,7 +90,7 @@ class TestCapture:
 
     def test_deterministic_batch_id_and_gzip(self, env):
         raw, _ = env
-        now = datetime(2026, 12, 19, 10, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 19, 10, 0, 0, tzinfo=UTC)
         a = rs.capture_raw_df("forecast", _df(), now=now)
         b = rs.capture_raw_df("forecast", _df(), now=now)
         assert a["batch_id"] == b["batch_id"]
@@ -110,7 +117,9 @@ class TestCapture:
         (day_dir / "manifest.jsonl").mkdir(parents=True)  # manifest 为目录 → 追加失败
         with pytest.raises(rs.RawSnapshotError):
             rs.capture_raw_df("income", _df(), now=datetime(2026, 12, 19))
-        gz_files = list((day_dir / "income").glob("*.jsonl.gz")) if (day_dir / "income").is_dir() else []
+        gz_files = (
+            list((day_dir / "income").glob("*.jsonl.gz")) if (day_dir / "income").is_dir() else []
+        )
         assert gz_files == []
 
 
@@ -190,8 +199,11 @@ class TestFinancialAutoHook:
             ]
         )
         r = upsert_by_year(
-            df, str(mkt / "income"), date_col="end_date",
-            subset=["ts_code", "end_date"], sort_by="end_date",
+            df,
+            str(mkt / "income"),
+            date_col="end_date",
+            subset=["ts_code", "end_date"],
+            sort_by="end_date",
         )
         assert r["fail"] == 0
         gz = list(raw.glob("*/income/*.jsonl.gz"))
@@ -202,7 +214,9 @@ class TestFinancialAutoHook:
         # 非 financial 白名单表经 upsert_by_year 不触发 raw 采集
         upsert_by_year(
             pd.DataFrame({"ts_code": ["000001.SZ"], "end_date": ["20260930"], "x": [1]}),
-            str(mkt / "forecast"), date_col="end_date", subset=["ts_code", "end_date"],
+            str(mkt / "forecast"),
+            date_col="end_date",
+            subset=["ts_code", "end_date"],
         )
         assert list(raw.glob("*/forecast/*.jsonl.gz")) == []
 
@@ -214,7 +228,10 @@ class TestFinancialAutoHook:
         df = pd.DataFrame([{"ts_code": "000001.SZ", "end_date": "20260930", "revenue": 1.0}])
         with pytest.raises(rs.RawSnapshotError):
             upsert_by_year(
-                df, str(mkt / "balancesheet"), date_col="end_date",
-                subset=["ts_code", "end_date"], sort_by="end_date",
+                df,
+                str(mkt / "balancesheet"),
+                date_col="end_date",
+                subset=["ts_code", "end_date"],
+                sort_by="end_date",
             )
         assert not (mkt / "balancesheet").exists()

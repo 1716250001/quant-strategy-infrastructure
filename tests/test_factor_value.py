@@ -54,9 +54,7 @@ def _make_market_root(
             "pretrade_date": "",
         }
     ).to_parquet(meta / "trade_cal.parquet", index=False)
-    (meta / "db_version.json").write_text(
-        json.dumps({"version": db_version}), encoding="utf-8"
-    )
+    (meta / "db_version.json").write_text(json.dumps({"version": db_version}), encoding="utf-8")
 
     by_year = {}
     for r in rows:
@@ -169,9 +167,7 @@ def test_v1_build_manifest_and_loader(tmp_path):
     assert policy["as_of_semantics"] == config.AS_OF_SEMANTICS
     assert policy["available_at_rule"] == config.AVAILABLE_AT_RULE
     assert policy["default_lookback_months"] == config.DEFAULT_LOOKBACK_MONTHS
-    assert policy["revision_policy"] == {
-        "fina_indicator": config.REVISION_POLICY["fina_indicator"]
-    }
+    assert policy["revision_policy"] == {"fina_indicator": config.REVISION_POLICY["fina_indicator"]}
     assert "历史修订不可回放" in policy["revision_history_note"]
 
     # 全可见期（latest_per_sym=False）：行数 = 源可见非空行，主键唯一
@@ -195,10 +191,7 @@ def test_v1_build_manifest_and_loader(tmp_path):
     assert (full["db_version"] == "MD-20261216.1").all()
     assert (full["available_at"].notna()).all()
 
-    by_key = {
-        (str(r.sym), str(r.value_dt)): float(r.value)
-        for r in full.itertuples(index=False)
-    }
+    by_key = {(str(r.sym), str(r.value_dt)): float(r.value) for r in full.itertuples(index=False)}
     assert by_key[("000001.SZ", "20241231")] == pytest.approx(8.15)
     assert by_key[("000001.SZ", "20250331")] == pytest.approx(2.5)
     assert by_key[("000001.SZ", "20250630")] == pytest.approx(5.0)
@@ -211,7 +204,9 @@ def test_v1_build_manifest_and_loader(tmp_path):
         "roe_yearly", "roe_yearly.v1", "20251231", root=str(out), market_root=str(market)
     )
     assert len(latest) == 2
-    latest_map = {str(r.sym): (str(r.value_dt), float(r.value)) for r in latest.itertuples(index=False)}
+    latest_map = {
+        str(r.sym): (str(r.value_dt), float(r.value)) for r in latest.itertuples(index=False)
+    }
     assert latest_map["000001.SZ"][0] == "20250630"
     assert latest_map["000001.SZ"][1] == pytest.approx(5.0)
     assert latest_map["000002.SZ"][0] == "20250630"
@@ -292,9 +287,7 @@ def test_v3_pit_subset_over_decision_days(tmp_path):
     syms = ["000001.SZ", "000002.SZ", "000003.SZ", "000004.SZ", "000005.SZ"]
     # 报告期须早于全部分布式公告日（避免测试数据自身成为负滞后）
     periods = ["20230331", "20230630", "20230930", "20231231", "20240331"]
-    ann_dates = [
-        d.strftime("%Y%m%d") for d in pd.bdate_range("2025-03-03", periods=75)[::3]
-    ]
+    ann_dates = [d.strftime("%Y%m%d") for d in pd.bdate_range("2025-03-03", periods=75)[::3]]
     rows = []
     for i, ann in enumerate(ann_dates):
         rows.append(
@@ -466,9 +459,7 @@ def test_v5_rebuild_triggers_and_stale(tmp_path, capsys):
     assert len(df_warn) == 2
 
     # --rebuild / force 后恢复
-    res2 = fv.build_roe_yearly(
-        as_of="20251231", market_root=str(market), root=str(out), force=True
-    )
+    res2 = fv.build_roe_yearly(as_of="20251231", market_root=str(market), root=str(out), force=True)
     assert res2["built"] is True
     assert res2["rows"] == 6
     assert fv.needs_rebuild(
@@ -495,8 +486,12 @@ def test_v5_rebuild_triggers_and_stale(tmp_path, capsys):
     )
     assert res3["built"] is True
     assert res3["reason"] == "no_manifest"
-    assert (out / "factor_name=roe_yearly" / "factor_version=roe_yearly.v2" / "_manifest.json").exists()
-    assert (out / "factor_name=roe_yearly" / "factor_version=roe_yearly.v1" / "_manifest.json").exists()
+    assert (
+        out / "factor_name=roe_yearly" / "factor_version=roe_yearly.v2" / "_manifest.json"
+    ).exists()
+    assert (
+        out / "factor_name=roe_yearly" / "factor_version=roe_yearly.v1" / "_manifest.json"
+    ).exists()
 
 
 # ============================================================
@@ -504,11 +499,7 @@ def test_v5_rebuild_triggers_and_stale(tmp_path, capsys):
 # ============================================================
 @pytest.mark.slow
 def test_v6_real_factor_value_product():
-    prod = (
-        Path(config.FACTOR_VALUE_DIR)
-        / "factor_name=roe_yearly"
-        / "factor_version=roe_yearly.v1"
-    )
+    prod = Path(config.FACTOR_VALUE_DIR) / "factor_name=roe_yearly" / "factor_version=roe_yearly.v1"
     if not (prod / "_manifest.json").exists():
         pytest.skip("真实 factor_value 产物缺失（待 M3 总控落盘）")
     manifest = json.loads((prod / "_manifest.json").read_text(encoding="utf-8"))
@@ -528,15 +519,11 @@ def test_v6_real_factor_value_product():
     # 无 ETF 行（51/56/58/15/16 开头为场内基金常见号段）
     assert not df["sym"].astype(str).str.match(r"^(51|56|58|15|16)").any()
 
-    full = fv.load_factor_value(
-        "roe_yearly", "roe_yearly.v1", as_of, latest_per_sym=False
-    )
+    full = fv.load_factor_value("roe_yearly", "roe_yearly.v1", as_of, latest_per_sym=False)
     assert len(full) == manifest["rows"]
     assert bool((full["available_at"] <= as_of).all())
 
-    etf = fv.load_factor_value(
-        "roe_yearly", "roe_yearly.v1", as_of, symbols=["510300.SH"]
-    )
+    etf = fv.load_factor_value("roe_yearly", "roe_yearly.v1", as_of, symbols=["510300.SH"])
     assert etf.empty
     assert list(etf.columns) == list(fv.FACTOR_VALUE_COLUMNS)
     assert etf.attrs.get("reason") == "NO_FINANCIAL_DATA"
@@ -642,9 +629,7 @@ def test_rv1_build_manifest_and_loader(tmp_path):
     assert manifest["builder_version"] == "factor_value.builder.v1"
     assert manifest["rows"] == 2
     assert manifest["value_dt_range"] == ["20251231", "20251231"]
-    assert manifest["policy"]["revision_policy"] == {
-        "income": config.REVISION_POLICY["income"]
-    }
+    assert manifest["policy"]["revision_policy"] == {"income": config.REVISION_POLICY["income"]}
     assert manifest["policy"]["available_at_rule"] == config.AVAILABLE_AT_RULE
     assert "历史修订不可回放" in manifest["policy"]["revision_history_note"]
     src = manifest["source_tables"]["income"]
@@ -817,9 +802,7 @@ def test_rv5_future_injection_invariant(tmp_path):
         _inc("000002.SZ", "20250317", "20241231", 50.0),  # available_at 20250318
     ]
     _make_income_root(tmp_path, rows2)
-    fv.build_revenue_yoy(
-        as_of="20251231", market_root=str(market), root=str(out), force=True
-    )
+    fv.build_revenue_yoy(as_of="20251231", market_root=str(market), root=str(out), force=True)
     after_same = fv.load_factor_value(
         "revenue_yoy",
         "revenue_yoy.v1",
@@ -961,9 +944,7 @@ def test_rv7_rebuild_and_real_product(tmp_path):
 
     # ④ 真实只读产物（缺失 skip 待 M3）
     prod = (
-        Path(config.FACTOR_VALUE_DIR)
-        / "factor_name=revenue_yoy"
-        / "factor_version=revenue_yoy.v1"
+        Path(config.FACTOR_VALUE_DIR) / "factor_name=revenue_yoy" / "factor_version=revenue_yoy.v1"
     )
     if not (prod / "_manifest.json").exists():
         pytest.skip("真实 revenue_yoy.v1 产物缺失（待 M3 总控落盘）")
@@ -1013,7 +994,9 @@ def test_cli_factor_dispatch(tmp_path, capsys):
     assert summary["factor_name"] == "revenue_yoy"
     assert summary["factor_version"] == "revenue_yoy.v1"
     assert summary["rows"] == 1
-    assert (out / "factor_name=revenue_yoy" / "factor_version=revenue_yoy.v1" / "_manifest.json").exists()
+    assert (
+        out / "factor_name=revenue_yoy" / "factor_version=revenue_yoy.v1" / "_manifest.json"
+    ).exists()
 
     rc_bad = cli.main(["--factor", "unknown_factor"])
     assert rc_bad == 2

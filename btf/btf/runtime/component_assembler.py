@@ -464,6 +464,19 @@ class ComponentAssembler:
 
         start_ymd = _ymd(period["start"]).to_ymd()
         end_ymd = _ymd(period["end"]).to_ymd()
+        # **REQ-20261223-05 U3-C**：解禁外部缓存声明 → `external_sources` 纳入
+        # 内容指纹（`ext = {"unlock_cache": "sha256:" + sha}`）；未声明 → ext 空、
+        # info 无 `external_sources` 键、memo 键与 content_hash 与旧口径逐位一致。
+        unlock = (self.rt.config.get("data") or {}).get("unlock_cache")
+        ext: dict[str, str] = {}
+        external_info: dict[str, Any] = {}
+        if isinstance(unlock, Mapping):
+            _uc_path = str(unlock.get("path") or "")
+            _uc_sha = str(unlock.get("sha256") or "")
+            if _uc_sha:
+                ext["unlock_cache"] = "sha256:" + _uc_sha
+                external_info["unlock_cache"] = {"path": _uc_path, "sha256": _uc_sha}
+        ext_key = ("ext", tuple(sorted(ext.items()))) if ext else None
         root = getattr(self.rt.feed, "root", None)
         if root is None:
             # R1-1（04A 复审）：内存 Feed 无文件主库时本函数**早退**，`data_tables()`
@@ -474,14 +487,20 @@ class ComponentAssembler:
             # 内存 Feed / 测试替身：无文件可指纹——**显式**标注来源（非
             # `unknown` 占位；铁律新 16 要的是"不恒空且不误导"）
             logger.info("数据指纹：内存 Feed（无文件指纹，标注 in-memory）")
-            return {
-                "content_hash": (f"sha256:in-memory:{len(self.rt.instruments)}sym"),
+            mem_hash = f"sha256:in-memory:{len(self.rt.instruments)}sym"
+            if ext:
+                mem_hash = mem_hash + f":{ext_key[1][0][0]}:{ext_key[1][0][1]}"
+            info: dict[str, Any] = {
+                "content_hash": mem_hash,
                 "tables": [],
                 "anchor_date": end_ymd,
                 "mode": "in-memory",
                 "fingerprint_version": None,
                 "note": "内存 Feed：无文件级指纹（非占位 unknown）",
             }
+            if external_info:
+                info["external_sources"] = external_info
+            return info
         tables = self.rt._data_tables()
         years = list(range(int(start_ymd[:4]), int(end_ymd[:4]) + 1))
         # 档位（§39.4「保留 full 开关」+ BB-1 实测修正缺省）：
@@ -509,6 +528,8 @@ class ComponentAssembler:
             mode,
             str(ds_cfg.get("expected_hash") or ""),
         )
+        if ext_key is not None:
+            vkey = (*vkey, ext_key)
         cached = _VERSION_INFO_MEMO.get(vkey)
         if cached is not None:
             _VERSION_INFO_MEMO.move_to_end(vkey)
@@ -524,9 +545,17 @@ class ComponentAssembler:
             )
             return copy.deepcopy(cached)
         key = (str(root), tuple(tables), tuple(years), mode)
+        if ext_key is not None:
+            key = (*key, ext_key)
         fp = _FINGERPRINT_MEMO.get(key)
         if fp is None:  # 进程内 memo：同输入只算一次
-            fp = compute(tables, Path(root), mode=mode, years=years)
+            fp = compute(
+                tables,
+                Path(root),
+                mode=mode,
+                years=years,
+                external_sources=ext or None,
+            )
             _FINGERPRINT_MEMO[key] = fp
             _FINGERPRINT_MEMO.move_to_end(key)
             while len(_FINGERPRINT_MEMO) > _FINGERPRINT_MEMO_MAX:
@@ -549,6 +578,8 @@ class ComponentAssembler:
             # G3/D6：meta 档剔除 mtime；manifest.data_version 记录该口径版本
             "fingerprint_version": 2,
         }
+        if external_info:
+            info["external_sources"] = external_info
         _VERSION_INFO_MEMO[vkey] = copy.deepcopy(info)
         _VERSION_INFO_MEMO.move_to_end(vkey)
         while len(_VERSION_INFO_MEMO) > _VERSION_INFO_MEMO_MAX:

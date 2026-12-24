@@ -1500,7 +1500,7 @@ def run_selfcheck(
     from datetime import datetime, timedelta, timezone
 
     from btf.analytics.selfcheck import evaluate, exit_code, format_summary, parse_as_of
-    from btf.config.paths import EXPERIMENT_LOG_PATH, SELFCHECK_DIR, SIGNOFF_DIR
+    from btf.config.paths import EXPERIMENT_LOG_PATH, RUNS_DIR, SELFCHECK_DIR, SIGNOFF_DIR
     from btf.experiment import ledger as ledger_mod
     from btf.experiment.store import atomic_write_text
 
@@ -1584,6 +1584,21 @@ def run_selfcheck(
                 )
 
     ledger_path = Path(ledger) if ledger is not None else EXPERIMENT_LOG_PATH
+    if out is not None:
+        # 显式 --out 不得落入受管产物目录（OBS-20261217-11）；out=None 默认路径不受限
+        out_resolved = Path(out).resolve()
+        forbidden_roots = [
+            ("runs", (Path(out_dir) if out_dir is not None else RUNS_DIR).resolve()),
+            (
+                "signoff",
+                (Path(signoff_dir) if signoff_dir is not None else SIGNOFF_DIR).resolve(),
+            ),
+            ("evidence", evidence_root.resolve()),
+            ("ledger", ledger_path.parent.resolve()),
+        ]
+        for label, root in forbidden_roots:
+            if out_resolved.is_relative_to(root):
+                raise SelfCheckError(f"--out 不得指向受管产物目录（{label}）：{out}")
     ledger_error: str | None = None
     try:
         records = ledger_mod.read_records(ledger_path)
@@ -1639,6 +1654,7 @@ def run_selfcheck(
         "junit_errors": junit_errors,
         "evidence": evidence_files_map,
         "evidence_files": sorted(evidence_relative_files),
+        "evidence_root": str(evidence_root),
         "signoffs": signoff_entries,
         "sources": sources,
         "scan": scan,

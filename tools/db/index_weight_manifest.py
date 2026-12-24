@@ -104,9 +104,9 @@ def _n_unique(parts: list[pa.Array | pa.ChunkedArray]) -> int:
     if not parts:
         return 0
     if len(parts) == 1:
-        return int(len(parts[0]))
+        return len(parts[0])
     merged = pc.unique(pa.chunked_array(parts))
-    return int(len(merged))
+    return len(merged)
 
 
 def build_manifest(market_dir: Path) -> dict:
@@ -136,11 +136,7 @@ def build_manifest(market_dir: Path) -> dict:
                 "sha256": _sha256_file(path),
             }
         )
-        dcol = (
-            pq.read_table(path, columns=[_DATE_COLUMN])
-            .column(_DATE_COLUMN)
-            .combine_chunks()
-        )
+        dcol = pq.read_table(path, columns=[_DATE_COLUMN]).column(_DATE_COLUMN).combine_chunks()
         if len(dcol):
             lo = pc.min(dcol).as_py()
             hi = pc.max(dcol).as_py()
@@ -149,11 +145,7 @@ def build_manifest(market_dir: Path) -> dict:
             if hi is not None and (date_max is None or str(hi) > date_max):
                 date_max = str(hi)
             unique_dates.append(pc.unique(dcol))
-        ccol = (
-            pq.read_table(path, columns=[_CODE_COLUMN])
-            .column(_CODE_COLUMN)
-            .combine_chunks()
-        )
+        ccol = pq.read_table(path, columns=[_CODE_COLUMN]).column(_CODE_COLUMN).combine_chunks()
         if len(ccol):
             unique_codes.append(pc.unique(ccol))
     table_entry = {
@@ -194,10 +186,14 @@ def compare_manifests(expected: dict, actual: dict) -> list[str]:
                     f"tables.{tname}.{field}: manifest={e.get(field)!r} 当前={a.get(field)!r}"
                 )
         efiles = {
-            f.get("path"): f for f in (e.get("files") or []) if isinstance(f, dict) and f.get("path")
+            f.get("path"): f
+            for f in (e.get("files") or [])
+            if isinstance(f, dict) and f.get("path")
         }
         afiles = {
-            f.get("path"): f for f in (a.get("files") or []) if isinstance(f, dict) and f.get("path")
+            f.get("path"): f
+            for f in (a.get("files") or [])
+            if isinstance(f, dict) and f.get("path")
         }
         for p in sorted(set(efiles) | set(afiles)):
             if p not in efiles:

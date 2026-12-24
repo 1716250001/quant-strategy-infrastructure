@@ -86,7 +86,8 @@ def _render_header(parity: dict[str, Any]) -> list[str]:
         f"as_of=`{meta.get('as_of', '—')}`；enabled_in_config=`{_fmt(meta.get('enabled_in_config'))}`；"
         f"approval_status=`{_fmt(approval)}`。",
         "> 输入边界：固定池 N=99（剔除 600837.SH）；B3-A 94 月 20190131~20261030；"
-        "B3-B official boot_date=20261130（B=100，seed=20261217）/ single-month "
+        "B3-B official 协议 v2 δ=0.50 boot_date=20261130（B=100，seed=20261217；legacy δ=0 可经 "
+        "`--official-delta 0` 回归）/ single-month "
         "boot_date=20261030（B=150，seed=20261217）/ cross-month 9 日（OOS 7 年末 + "
         "ANCHOR 20261030 + FORWARD 20261130，B=100，seed_d=20261217+int(YYYYMMDD)）；"
         "窗口 252；数据只读 `D:\\全量数据\\market_data` 与 `s3_weights.csv`。",
@@ -108,10 +109,12 @@ def _render_scope(
         "- **B3-A（D1）**：`risk_budget.v1` 配置/schema/加载器、逐因子方差惩罚迭代优化器、"
         "可行判定、确定性降级/放松阶梯、审计、固定参数 parity 与 degrade 证据。",
         "- **B3-B（D2）**：协方差额外对角收缩 δ 参数化 `(1-δ)S_LW + δ·diag(S_LW)` 与三套 C3 "
-        "权重稳定性重算（official / single-month / cross-month）；官方 C3 严格判据不改。",
+        "权重稳定性重算（official / single-month / cross-month）；官方 C3 协议 v2 固定 δ=0.50"
+        "（REQ-20261223-05 U4；legacy δ=0 保留作回归对照）。",
         f"- **official 预注册**：boot_date={_fmt(off_pre.get('boot_date'))}、B={_fmt(off_pre.get('B'))}、"
         f"seed={_fmt(off_pre.get('seed'))}、window={_fmt(off_pre.get('window'))}、"
-        f"criterion={_fmt(off_pre.get('criterion'))}。",
+        f"criterion={_fmt(off_pre.get('criterion'))}；"
+        f"protocol={_fmt(off_pre.get('protocol'))}、delta={_fmt(off_pre.get('delta'))}。",
         f"- **single-month 预注册**：boot_date={_fmt(sin_pre.get('boot_date'))}、"
         f"B={_fmt(sin_pre.get('B'))}、seed={_fmt(sin_pre.get('seed'))}、"
         f"window={_fmt(sin_pre.get('window'))}、methods={_fmt(sin_pre.get('methods'))}。",
@@ -120,7 +123,8 @@ def _render_scope(
         f"oos_dates={_fmt(cro_pre.get('oos_dates'))}；anchor={_fmt(cro_pre.get('anchor'))}；"
         f"forward={_fmt(cro_pre.get('forward'))}；"
         f"stable_pass_criterion={_fmt(cro_pre.get('stable_pass_criterion'))}。",
-        "- **未新增试验/网格**：δ 仅 {0.0, 0.25, 0.50}（0.50 候选、0.25 仅对照、默认 0）；"
+        "- **未新增试验/网格**：δ 仅 {0.0, 0.25, 0.50}（0.50=官方协议 v2 默认、0.0=legacy 回归对照、"
+        "0.25 仅 single/cross-month 对照）；"
         "cap 仅 cap85/cap80 原型值；B 仅 150/100；seed 仅 20261217 及日期派生；"
         "不新增 cap/δ 档位、不扩样本、不做未定义「组合」变体；B3 为通用风险模型能力建设，"
         "非策略试验/非上线依据。",
@@ -205,6 +209,7 @@ def _render_c3(
         "",
         f"- `schema` = `{official.get('schema', '—')}`",
         f"- `official_status` = `{_fmt(official.get('official_status', {}))}`",
+        f"- `approval` = `{_fmt(official.get('approval'))}`",
         *_parity_summary(official.get("parity_check", {})),
         "",
     ]
@@ -363,7 +368,7 @@ def _render_cost_and_baselines() -> list[str]:
         "",
         "- 三分基线分列（不得混用）：(a) 管道旧默认 haircut（L 均值 0.2864、净值 1.2168，"
         "demo 量级、非策略 OOS 净值）；(b) 优化器无预算 `baseline_self`/`stored_gmv_con`"
-        "（毛收益，未计成本、非可上线净值）；(c) C3 基线 `M0`（δ=0，官方严格 FAIL、跨月 0/7）。",
+        "（毛收益，未计成本、非可上线净值）；(c) C3 基线 `M0`（δ=0，legacy 旧口径、跨月 0/7）。",
         "- 边界说明：cap85/cap80 为研究原型复算（毛收益，未计成本/停牌/涨跌停；非可上线业绩）；"
         "成本代理为线性代理 `avg_turnover_one_side×2×12×13.47bp`，非真实回测/非业绩；"
         "δ 收益/成本/回撤未重算；管道旧默认 L/净值对比为 demo 量级、非 S3 OOS 策略净值。",
@@ -391,7 +396,9 @@ def _render_reproduce() -> list[str]:
         "_venv\\Scripts\\python.exe -m risk_model run-b3a --suite degrade --as-of 2026-12-20 "
         '--enable-risk-budget --out-dir "D:\\量化策略\\数据\\研究缓存\\s3_risk_model\\b3_v1"',
         "_venv\\Scripts\\python.exe -m risk_model run-b3b --suite official "
-        '--out-dir "D:\\量化策略\\数据\\研究缓存\\s3_risk_model\\b3_v1"',
+        '--out-dir "D:\\量化策略\\数据\\研究缓存\\s3_risk_model\\b3_v2"',
+        "_venv\\Scripts\\python.exe -m risk_model run-b3b --suite official --official-delta 0 "
+        '--out-dir "D:\\量化策略\\数据\\研究缓存\\s3_risk_model\\b3_v2\\legacy_delta0"',
         "_venv\\Scripts\\python.exe -m risk_model run-b3b --suite single-month "
         '--out-dir "D:\\量化策略\\数据\\研究缓存\\s3_risk_model\\b3_v1"',
         "_venv\\Scripts\\python.exe -m risk_model run-b3b --suite cross-month "

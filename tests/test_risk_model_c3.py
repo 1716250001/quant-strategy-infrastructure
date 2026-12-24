@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from risk_model.c3 import (
@@ -19,12 +20,15 @@ from risk_model.c3 import (
     B_SINGLE_MONTH,
     FORWARD,
     METHODS,
+    OFFICIAL_STATUS,
+    OFFICIAL_STATUS_V2,
     PASS_RATE_THRESHOLD,
     SEED,
     TARGET_OOS,
     WINDOW,
     last_td,
     ratio_stats,
+    run_c3_official,
     seed_for_date,
     stable_pass_verdict,
 )
@@ -36,11 +40,18 @@ from risk_model.constants import (
     C3_B_SINGLE_MONTH,
     C3_DISCLOSURE,
     C3_FORWARD,
+    C3_OFFICIAL_ALLOWED_DELTAS,
+    C3_OFFICIAL_DELTA,
+    C3_OFFICIAL_V2_ANCHORS,
+    C3_OFFICIAL_V2_APPROVAL,
+    C3_SCHEMA_OFFICIAL,
+    C3_SCHEMA_OFFICIAL_V2,
     C3_SEED,
     C3_TARGET_OOS,
+    LOOKBACK,
     REPORT_FIXED_DISCLOSURES,
 )
-from risk_model.estimators import DeltaValueError, apply_delta_shrink
+from risk_model.estimators import DeltaValueError, apply_delta_shrink, lw_mu_cov, winsorize
 from risk_model.report import ReportInputError, render_report
 
 
@@ -247,37 +258,48 @@ def _write_report_fixture(in_dir: Path, omit: str | None = None) -> None:
         "all_pass": True,
     }
     files["b3b_c3_official.json"] = {
-        "schema": "b3b.c3.official.v1",
+        "schema": "b3b.c3.official.v2",
         "preregistration": {
             "boot_date": "20261130",
             "B": 100,
             "seed": 20261217,
             "window": 252,
             "criterion": "全部有效资产(mean>1e-8) std/mean<1.0",
+            "delta": 0.5,
+            "protocol": "c3_official_v2",
         },
+        "approval": dict(C3_OFFICIAL_V2_APPROVAL),
         "result": {
             "B": 100,
             "n_assets": 99,
-            "ratio_mean": 0.6558753345042287,
-            "ratio_median": 0.6705641037991502,
-            "ratio_p95": 0.9169905117550045,
-            "ratio_max": 1.0627430541768168,
-            "share_lt_1": 0.98989898989899,
-            "n_ratio_ge_1": 1,
+            "ratio_mean": 0.5526170120413911,
+            "ratio_median": 0.5443738228384847,
+            "ratio_p95": 0.7677619261300663,
+            "ratio_max": 0.937292560258492,
+            "share_lt_1": 1.0,
+            "n_ratio_ge_1": 0,
             "worst_asset": "002142.SZ",
-            "worst_mean_weight": 0.010311017600194332,
-            "worst_std_weight": 0.010957962336101437,
-            "weights_sum_mean": 1.0,
+            "worst_mean_weight": 0.009215200531422704,
+            "worst_std_weight": 0.008637338899392602,
+            "weights_sum_mean": 1.000000009793376,
             "n_feasible_boot": 100,
         },
-        "official_status": {
-            "c3_strict": "FAIL",
-            "n_ratio_ge_1": 1,
-            "ratio_max": 1.0627430542,
-            "five_launch_checks": "3/5",
-            "overall_launch_checks_pass": False,
+        "official_status": dict(OFFICIAL_STATUS_V2),
+        "parity_check": {
+            "reference_files": {"constants.py": "C3_OFFICIAL_V2_ANCHORS"},
+            "tolerance": {"counts": "exact", "bool_str_null": "exact", "float_abs": 1e-9},
+            "items": [
+                {
+                    "scope": "official_v2",
+                    "metric": "ratio_max",
+                    "computed": 0.937292560258492,
+                    "reference": 0.937292560258492,
+                    "diff": 0.0,
+                    "pass": True,
+                }
+            ],
+            "all_pass": True,
         },
-        "parity_check": parity_ok,
         "disclosure": list(C3_DISCLOSURE),
     }
     single_result_template = {
@@ -457,3 +479,316 @@ def test_render_report_missing_input_lists_missing(tmp_path):
     message = str(excinfo.value)
     assert "b3b_c3_cross_month.json" in message
     assert "b3a_parity.json" not in message
+
+
+# ============================================================
+# REQ-20261223-05 U4（B 篇）：官方 C3 协议 v2（δ=0.50）+ legacy δ=0
+# ============================================================
+def _synthetic_market(n_days: int = 260, n_assets: int = 4, seed: int = 7):
+    """合成 MarketData（仅 run_c3_official 所需字段；不读 `D:\\全量数据`）。"""
+    from risk_model.data import MarketData
+
+    rng = np.random.default_rng(seed)
+    dates = [str(20200101 + i) for i in range(n_days)]
+    symbols = [f"00000{i}.SZ" for i in range(1, n_assets + 1)]
+    # 单因子 + 特质结构：保证协方差非对角非零（LW 收缩 δ=0.5 才会真实改变矩阵）
+    common = rng.normal(0.0, 0.01, size=(n_days, 1))
+    idio = rng.normal(0.0, 0.006, size=(n_days, n_assets))
+    ret = pd.DataFrame(common + idio, index=dates, columns=symbols)
+    mv = pd.DataFrame(5.0e6 * np.ones((1, n_assets)), index=[dates[-1]], columns=symbols)
+    return MarketData(
+        symbols=symbols,
+        dates=dates,
+        ret=ret,
+        mv=mv,
+        industry_id=np.array([i % 2 for i in range(n_assets)], dtype=int),
+        w_dates=[],
+        w_pivot=pd.DataFrame(),
+    )
+
+
+class _CapturingSolver:
+    """合成 QP solver：记录每次传入的 sigma_ann 并返回固定等权解。"""
+
+    def __init__(self, max_violation: float = 0.0):
+        self.calls: list[np.ndarray] = []
+        self.max_violation = max_violation
+
+    def __call__(self, sigma_ann, **kwargs):
+        self.calls.append(np.array(sigma_ann, copy=True))
+        n = sigma_ann.shape[0]
+        return {"w": np.full(n, 1.0 / n), "max_violation": self.max_violation}
+
+
+def _expected_v2_sigmas(market, n_boot: int = 100) -> tuple[np.ndarray, list[np.ndarray]]:
+    """按 v2 契约手算每次 bootstrap 的未收缩 s_bl（供逐位比对 solver 收到的 sigma_ann）。"""
+    pos_boot = len(market.dates) - 1
+    x_boot = winsorize(market.ret.iloc[pos_boot - LOOKBACK + 1 : pos_boot + 1].to_numpy())
+    rng = np.random.default_rng(C3_SEED)
+    out: list[np.ndarray] = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, x_boot.shape[0], size=x_boot.shape[0])
+        s_bl, _ = lw_mu_cov(x_boot[idx])
+        out.append(s_bl)
+    return x_boot, out
+
+
+def test_official_v2_constants_anchors_approval_and_status_pinned():
+    """B-1：v2 常量/锚点/审批/状态字面值冻结；v1 旧状态保留。"""
+    assert C3_OFFICIAL_DELTA == 0.5
+    assert C3_OFFICIAL_ALLOWED_DELTAS == (0.0, 0.5)
+    assert C3_SCHEMA_OFFICIAL == "b3b.c3.official.v1"
+    assert C3_SCHEMA_OFFICIAL_V2 == "b3b.c3.official.v2"
+    assert C3_OFFICIAL_V2_ANCHORS == {
+        "n_assets": 99,
+        "ratio_max": 0.937292560258492,
+        "share_lt_1": 1.0,
+        "n_ratio_ge_1": 0,
+        "n_feasible_boot": 100,
+        "worst_asset": "002142.SZ",
+    }
+    approval = C3_OFFICIAL_V2_APPROVAL
+    assert approval["protocol"] == "c3_official_v2"
+    assert approval["approver"] == "用户（卡夏）"
+    assert approval["effective_date"] == "2026-12-23"
+    assert approval["review_by"] == "2027-03-31"
+    assert approval["decision"]
+    assert {"approver", "effective_date", "review_by", "decision"} <= set(approval)
+    assert OFFICIAL_STATUS_V2 == {
+        "protocol_version": "c3_official_v2",
+        "official_delta": 0.5,
+        "c3_strict": "PASS",
+        "n_ratio_ge_1": 0,
+        "ratio_max": 0.937292560258492,
+        "five_launch_checks": "4/5",
+        "overall_launch_checks_pass": False,
+        "multi_boot_sensitivity": "5/8",
+    }
+    assert OFFICIAL_STATUS == {
+        "c3_strict": "FAIL",
+        "n_ratio_ge_1": 1,
+        "ratio_max": 1.0627430542,
+        "five_launch_checks": "3/5",
+        "overall_launch_checks_pass": False,
+    }
+
+
+def test_official_v2_applies_delta_shrink_once_per_bootstrap():
+    """B-2：v2 每个 bootstrap 仅一次 shrink（不累积、不就地改 s_bl），再 *252 求 QP。"""
+    market = _synthetic_market()
+    solver = _CapturingSolver()
+    payload = run_c3_official(market, solver=solver, boot_date=market.dates[-1])
+    assert payload["schema"] == C3_SCHEMA_OFFICIAL_V2
+    assert len(solver.calls) == B_OFFICIAL == 100
+    _x_boot, raw_list = _expected_v2_sigmas(market, len(solver.calls))
+    changed = 0
+    for call, s_bl in zip(solver.calls, raw_list, strict=True):
+        expected = apply_delta_shrink(s_bl, C3_OFFICIAL_DELTA) * 252.0
+        assert np.array_equal(call, expected)
+        if not np.array_equal(expected, s_bl * 252.0):
+            changed += 1
+            twice = (
+                apply_delta_shrink(apply_delta_shrink(s_bl, C3_OFFICIAL_DELTA), C3_OFFICIAL_DELTA)
+                * 252.0
+            )
+            assert not np.array_equal(call, twice), "shrink 只应施加一次，不得累积"
+    assert changed > 0, "合成数据需出现非对角样本以验证 δ 实际生效"
+    # 同一市场重复调用：捕获序列逐位相同（不累积、无隐性状态）
+    solver_again = _CapturingSolver()
+    run_c3_official(market, solver=solver_again, boot_date=market.dates[-1])
+    assert len(solver_again.calls) == len(solver.calls)
+    for a, b in zip(solver.calls, solver_again.calls, strict=True):
+        assert np.array_equal(a, b)
+
+
+def test_official_v2_payload_structure_and_anchor_parity(monkeypatch):
+    """B-3：v2 schema/preregistration/approval/result 键集/锚点 parity 结构（合成锚点）。"""
+    import risk_model.c3 as c3_module
+
+    market = _synthetic_market()
+    monkeypatch.setattr(
+        c3_module,
+        "C3_OFFICIAL_V2_ANCHORS",
+        {
+            "n_assets": 4,
+            "ratio_max": 0.0,
+            "share_lt_1": 1.0,
+            "n_ratio_ge_1": 0,
+            "n_feasible_boot": 100,
+            "worst_asset": "000001.SZ",
+        },
+    )
+    payload = run_c3_official(market, solver=_CapturingSolver(), boot_date=market.dates[-1])
+    assert payload["schema"] == "b3b.c3.official.v2"
+    assert set(payload) == {
+        "schema",
+        "preregistration",
+        "approval",
+        "result",
+        "official_status",
+        "parity_check",
+        "disclosure",
+    }
+    pre = payload["preregistration"]
+    assert set(pre) == {"boot_date", "B", "seed", "window", "criterion", "delta", "protocol"}
+    assert pre["delta"] == 0.5
+    assert pre["protocol"] == "c3_official_v2"
+    assert pre["boot_date"] == market.dates[-1]
+    assert pre["B"] == 100 and pre["seed"] == 20261217 and pre["window"] == 252
+    assert payload["approval"] == dict(C3_OFFICIAL_V2_APPROVAL)
+    assert payload["official_status"] == OFFICIAL_STATUS_V2
+    assert set(payload["result"]) == {
+        "B",
+        "n_assets",
+        "ratio_mean",
+        "ratio_median",
+        "ratio_p95",
+        "ratio_max",
+        "share_lt_1",
+        "n_ratio_ge_1",
+        "worst_asset",
+        "worst_mean_weight",
+        "worst_std_weight",
+        "weights_sum_mean",
+        "n_feasible_boot",
+    }
+    check = payload["parity_check"]
+    assert check["all_pass"] is True
+    assert check["reference_files"] == {"constants.py": "C3_OFFICIAL_V2_ANCHORS"}
+    assert {item["scope"] for item in check["items"]} == {"official_v2"}
+    assert [item["metric"] for item in check["items"]] == list(C3_OFFICIAL_V2_ANCHORS.keys())
+    assert all(item["pass"] is True for item in check["items"])
+    assert payload["disclosure"] == list(C3_DISCLOSURE)
+
+
+def test_official_legacy_delta0_keeps_v1_shape_and_field_parity(tmp_path):
+    """B-4：legacy official_delta=0 保持 v1 结构/旧状态/参考逐字段 parity；δ 不施加。"""
+    market = _synthetic_market()
+    boot = market.dates[-1]
+    ref = tmp_path / "gmv_con_ref.json"
+    ref.write_text(json.dumps({"bootstrap": {"gmv_con": {}}}), encoding="utf-8")
+
+    solver = _CapturingSolver()
+    first = run_c3_official(
+        market,
+        solver=solver,
+        boot_date=boot,
+        reference_path=ref,
+        official_delta=0,
+    )
+    assert first["schema"] == "b3b.c3.official.v1"
+    assert first["official_status"] == OFFICIAL_STATUS
+    assert "approval" not in first
+    assert set(first) == {
+        "schema",
+        "preregistration",
+        "result",
+        "official_status",
+        "parity_check",
+        "disclosure",
+    }
+    assert set(first["preregistration"]) == {"boot_date", "B", "seed", "window", "criterion"}
+    assert first["disclosure"] == list(C3_DISCLOSURE)
+
+    # legacy δ=0：solver 收到的 sigma_ann == lw_mu_cov(xb) * 252（未施加 shrink）
+    x_boot, raw_list = _expected_v2_sigmas(market, len(solver.calls))
+    assert x_boot is not None
+    for call, s_bl in zip(solver.calls, raw_list, strict=True):
+        assert np.array_equal(call, s_bl * 252.0)
+
+    # 以本次结果为参考文件 → 逐字段 parity all_pass
+    ref.write_text(json.dumps({"bootstrap": {"gmv_con": first["result"]}}), encoding="utf-8")
+    second = run_c3_official(
+        market,
+        solver=_CapturingSolver(),
+        boot_date=boot,
+        reference_path=ref,
+        official_delta=0.0,
+    )
+    assert second["result"] == first["result"]
+    check = second["parity_check"]
+    assert check["all_pass"] is True
+    assert {item["scope"] for item in check["items"]} == {"official"}
+    assert {item["metric"] for item in check["items"]} == set(first["result"])
+    assert list(check["reference_files"]) == [ref.name]
+    assert all(item["pass"] is True for item in check["items"])
+
+
+def test_official_delta_invalid_values_raise_and_cli_rc2(tmp_path, capsys):
+    """B-5：API 非法 δ 抛 DeltaValueError；CLI 非法/错套件 → rc=2。"""
+    market = _synthetic_market()
+    boot = market.dates[-1]
+    for bad in (0.25, -0.5, 1.0, True, False, "0.5", float("nan"), float("inf")):
+        with pytest.raises(DeltaValueError) as excinfo:
+            run_c3_official(market, solver=_CapturingSolver(), boot_date=boot, official_delta=bad)
+        assert "official_delta" in str(excinfo.value)
+
+    from risk_model.cli import main as cli_main
+
+    out = tmp_path / "out"
+    rc = cli_main(
+        ["run-b3b", "--suite", "official", "--official-delta", "0.25", "--out-dir", str(out)]
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "official-delta" in err and "仅允许 0 或 0.5" in err
+    assert not out.exists()
+
+    rc_nan = cli_main(
+        ["run-b3b", "--suite", "official", "--official-delta", "nan", "--out-dir", str(out)]
+    )
+    assert rc_nan == 2
+    assert "仅允许 0 或 0.5" in capsys.readouterr().err
+    assert not out.exists()
+
+    rc_other = cli_main(
+        ["run-b3b", "--suite", "single-month", "--official-delta", "0", "--out-dir", str(out)]
+    )
+    assert rc_other == 2
+    assert "--official-delta 仅适用于 --suite official" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_official_v2_deterministic_and_explicit_half_equals_default():
+    """B-6：同输入两次 payload 相等（确定性）；显式 0.5 与默认等价。"""
+    market = _synthetic_market()
+    boot = market.dates[-1]
+    a = run_c3_official(market, solver=_CapturingSolver(), boot_date=boot)
+    b = run_c3_official(market, solver=_CapturingSolver(), boot_date=boot)
+    c = run_c3_official(market, solver=_CapturingSolver(), boot_date=boot, official_delta=0.5)
+    assert a == b == c
+    assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def test_official_v2_disclosures_have_five_items_keywords_and_no_old_claims(tmp_path):
+    """B-7：C3_DISCLOSURE / REPORT_FIXED_DISCLOSURES / report 输出含五条关键词且无旧句。"""
+    keywords = (
+        "0/99",
+        "0.9373",
+        "5/8",
+        "1.1216",
+        "非跨时点稳健",
+        "近似中性",
+        "4/5",
+        "C4",
+        "未验收",
+        "s3_wrapup_metrics.json",
+        "只读未改",
+    )
+    c3_text = "\n".join(C3_DISCLOSURE)
+    rep_text = "\n".join(REPORT_FIXED_DISCLOSURES)
+    for kw in ("C3", *keywords):
+        assert kw in c3_text, f"C3_DISCLOSURE 缺关键词 {kw}"
+        assert kw in rep_text, f"REPORT_FIXED_DISCLOSURES 缺关键词 {kw}"
+    for bad in ("官方判定仍 FAIL", "3/5", "官方 C3 严格判据未改"):
+        assert bad not in c3_text, bad
+        assert bad not in rep_text, bad
+
+    in_dir = tmp_path / "b3_v2_report"
+    _write_report_fixture(in_dir)
+    out = render_report(in_dir)
+    for kw in keywords:
+        assert kw in out, f"报告输出缺关键词 {kw}"
+    assert "官方判定仍 FAIL" not in out
+    assert "3/5" not in out
+    assert "b3b.c3.official.v2" in out

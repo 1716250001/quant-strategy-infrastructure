@@ -165,9 +165,7 @@ def test_ind4_real_more_anchors():
 @pytest.mark.slow
 def test_ind5_real_double_l1_20201231():
     hist = pd.read_parquet(
-        os.path.join(
-            config.MARKET_DATA_DIR, "index_member_hist", "index_member_hist.parquet"
-        )
+        os.path.join(config.MARKET_DATA_DIR, "index_member_hist", "index_member_hist.parquet")
     )
     l1 = hist[hist["src_tier"] == "L1"]
     out = l1["out_date"].fillna("99999999").astype(str)
@@ -317,9 +315,7 @@ def test_ind8_fixture_name_src_disambiguation(tmp_path):
 def test_ind9_fail_loud(tmp_path):
     # 缺 hist 文件
     r = tmp_path / "r1"
-    _write_single(
-        r, "index_classify", [_cls_row("801010.SI", "银行", src="SW2021")], CLS_SCHEMA
-    )
+    _write_single(r, "index_classify", [_cls_row("801010.SI", "银行", src="SW2021")], CLS_SCHEMA)
     with pytest.raises(reader.IndustryDataError):
         reader.read_industry_pit("000001.SZ", "20200630", root=str(r))
 

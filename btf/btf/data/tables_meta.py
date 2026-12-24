@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""26 张核心表元数据登记（05 §9.4 数据字典的数字化）。
+"""27 张核心表元数据登记（05 §9.4 数据字典的数字化）。
 
 口径与架构文档一致（含终审勘误：E3 etf_limit=2019-06-26、E4 moneyflow=2008-01-02）；
 主键/起点与 db_schema.json 快照对齐。单位换算在此声明、由 Feed 落地（1.4 契约）。
@@ -148,8 +148,11 @@ DAILY_BASIC = TableMeta(
     date_col="trade_date",
     start="19901219",
     pk=("ts_code", "trade_date"),
-    conversions=(UnitConversion("total_mv", 10000.0, "万元", "元"),),
-    note="每日估值；v7.7 L2 硬筛子数据源（MVP，H1）",
+    conversions=(
+        UnitConversion("total_mv", 10000.0, "万元", "元"),
+        UnitConversion("circ_mv", 10000.0, "万元", "元"),
+    ),
+    note="每日估值；v7.7 L2 硬筛子数据源（MVP，H1）；circ_mv 万元→元",
 )
 INDEX_WEIGHT = TableMeta(
     name="index_weight",
@@ -334,10 +337,22 @@ FUND_BASIC = TableMeta(
     note="基金列表（benchmark / fund_type）；CC-2 20% 档判定（D-1/D-3）",
 )
 
-#: 全部 26 表注册表（05 §9.4 + D-1：19 BY_YEAR / 4 SINGLE / 3 METADATA；
-#: T-20 `fund_div` 为 CL-2-H/R32′ 新增；T-22..T-24 为 REQ-20261216-01 新增
-#: `income` / `index_member_hist` / `index_classify`；T-25/T-26 为
-#: REQ-20261222-01 新增 `top_list` / `stk_holdertrade`）
+#: **两融明细**（REQ-20261223-05 U3-E；20 → 27 表）：融资/融券原值，
+#: 含 ETF/LOF 原样保留；`available_at=trade_date` EOD；只读；主库 15 分区 2012–2026。
+MARGIN = TableMeta(
+    name="margin_detail",
+    layout=Layout.BY_YEAR,
+    date_col="trade_date",
+    start="20120104",
+    pk=("ts_code", "trade_date"),
+    conversions=(),
+    note="两融明细（融资/融券；含 ETF/LOF 原样保留；available_at=trade_date EOD；只读；2012–2026）",
+)
+
+#: 全部 27 表注册表（05 §9.4 + D-1；T-20 `fund_div` 为 CL-2-H/R32′ 新增；
+#: T-22..T-24 为 REQ-20261216-01 新增 `income` / `index_member_hist` /
+#: `index_classify`；T-25/T-26 为 REQ-20261222-01 新增 `top_list` /
+#: `stk_holdertrade`；T-27 为 REQ-20261223-05 新增 `margin_detail`）
 TABLES: dict[str, TableMeta] = {
     t.name: t
     for t in (
@@ -367,18 +382,22 @@ TABLES: dict[str, TableMeta] = {
         FUND_ADJ,
         FUND_DIV,
         FUND_BASIC,
+        MARGIN,
     )
 }
 
 #: `data.extra_tables` 白名单（**REQ-20261213-02** / OBS-20261212-18、-22；
 #: REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +`moneyflow`；
-#: REQ-20261222-01 扩为 11 表 +`stk_holdertrade`/`top_list`）：
+#: REQ-20261222-01 扩为 11 表 +`stk_holdertrade`/`top_list`；
+#: REQ-20261223-05 扩为 12 表 +`margin_detail`）：
 #: 策略可经 ctx 访问器（`index_history` / `valuation_history` /
 #: `fundamental_history` / `daily_basic_history` / `moneyflow_history` /
-#: `industry` / `top_list_history` / `holder_trade_events`）或权重注入到达、
-#: 但**不在基础表集内**的外部输入表。新增访问器须同步扩
-#: 此常量 **与** `schemas/backtest.v1.json` 的 `enum`，否则 `extra_tables` 无法
-#: 声明（单测 T9 双向断言防两处漂移）。声明即契约：表缺失/零行 ⇒ 装配期拒跑。
+#: `industry` / `top_list_history` / `holder_trade_events` /
+#: `margin_history`）或权重注入到达、但**不在基础表集内**的外部输入表。
+#: 解禁外部缓存不走 `extra_tables`（经 `data.unlock_cache` 独立声明）。
+#: 新增访问器须同步扩此常量 **与** `schemas/backtest.v1.json` 的 `enum`，
+#: 否则 `extra_tables` 无法声明（单测 T9 双向断言防两处漂移）。
+#: 声明即契约：表缺失/零行 ⇒ 装配期拒跑。
 EXTRA_TABLES_ALLOWED = frozenset(
     {
         "daily_basic",
@@ -389,6 +408,7 @@ EXTRA_TABLES_ALLOWED = frozenset(
         "index_dailybasic",
         "index_member_hist",
         "index_weight",
+        "margin_detail",
         "moneyflow",
         "stk_holdertrade",
         "top_list",

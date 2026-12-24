@@ -23,7 +23,8 @@ import json
 import os
 import shutil
 import sys
-from datetime import date as _date, datetime, timedelta
+from datetime import date as _date
+from datetime import datetime, timedelta
 
 
 class UsageError(ValueError):
@@ -187,9 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         code = exc.code
         return int(code) if isinstance(code, int) else 2
     try:
-        payload, rc = rotate(
-            args.data_root, args.keep_days, apply=bool(args.apply)
-        )
+        payload, rc = rotate(args.data_root, args.keep_days, apply=bool(args.apply))
     except UsageError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 2

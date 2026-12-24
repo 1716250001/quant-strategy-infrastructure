@@ -11,10 +11,14 @@ def _verdict(name):
 
 
 def test_index_global_acked():
-    """现盘 index_global → ✓ 已裁定（文案含基线 131）。"""
+    """现盘 index_global → ✓ 已裁定（2026-12-24 重测：基线 298，比例护栏 1.5 不变）。"""
+    ack = KEY_NARROW_ACK["index_global"]
+    assert ack["decided"] == "2026-12-24"
+    assert ack["baseline_dup"] == 298
+    assert ack["alarm_ratio"] == 1.5
     v = _verdict("index_global")
     assert v.startswith("✓ 已裁定：上游修订"), v
-    assert "基线 131" in v
+    assert f"基线 {KEY_NARROW_ACK['index_global']['baseline_dup']}" in v
 
 
 def test_alarm_when_baseline_exceeded(monkeypatch):
@@ -23,6 +27,18 @@ def test_alarm_when_baseline_exceeded(monkeypatch):
     v = _verdict("index_global")
     assert v.startswith("⚠ 已裁定表同键多行异常增长"), v
     assert "10×1.5=15" in v
+
+
+def test_alarm_boundary_ratio(monkeypatch):
+    """基线×1.5 护栏边界：198×1.5=297 < 298 → ⚠；199×1.5=298.5 ≥ 298 → ✓。"""
+    monkeypatch.setitem(KEY_NARROW_ACK["index_global"], "baseline_dup", 198)
+    v = _verdict("index_global")
+    assert v.startswith("⚠ 已裁定表同键多行异常增长"), v
+    assert "198×1.5=297" in v
+    monkeypatch.setitem(KEY_NARROW_ACK["index_global"], "baseline_dup", 199)
+    v2 = _verdict("index_global")
+    assert v2.startswith("✓ 已裁定：上游修订"), v2
+    assert "基线 199" in v2
 
 
 def test_dividend_not_acked():

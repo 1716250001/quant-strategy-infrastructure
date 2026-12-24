@@ -42,8 +42,9 @@ class TestTablesMeta:
         # RC-04：19；**CL-2-H/R32′（2026-10-07）**：20（+`fund_div`，ADR-20）；
         # **D-1（19 号 §255）**：21（+`fund_basic`，CC-2 基金档位判定）；
         # **REQ-20261216-01（2026-12-16）**：24（+`income`/`index_member_hist`/`index_classify`）；
-        # **REQ-20261222-01（2026-12-22）**：26（+`top_list`/`stk_holdertrade`）
-        assert len(TABLES) == 26
+        # **REQ-20261222-01（2026-12-22）**：26（+`top_list`/`stk_holdertrade`）；
+        # **REQ-20261223-05（2026-12-23）**：27（+`margin_detail`）
+        assert len(TABLES) == 27
         for required in (
             "daily",
             "adj_factor",

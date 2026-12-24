@@ -18,8 +18,11 @@
 - `c3.py`：`ratio_stats`、`last_td`、`seed_for_date`、`stable_pass_verdict` 与三套 C3 重算（official / single-month / cross-month，固定参数、只读参考 JSON parity 对照）。
 - `report.py`：`render_report(in_dir)` 确定性 Markdown 报告（§5.6 六条固定披露句、成本代理/三分基线表、产物 sha256 表）。
 - CLI 新增 `run-b3b`（三套 C3 重算写 `b3b_c3_*.json`）与 `report`（缺输入列缺项退出 1）；`__init__.py` 增导出。
+- REQ-20261223-05 U4：官方 C3 协议 v2（δ=0.50）——`constants.py` 新增 `C3_OFFICIAL_DELTA=0.5`、`C3_OFFICIAL_ALLOWED_DELTAS=(0.0, 0.5)`、`C3_SCHEMA_OFFICIAL_V2="b3b.c3.official.v2"`、`C3_OFFICIAL_V2_ANCHORS`、`C3_OFFICIAL_V2_APPROVAL`（approver=用户（卡夏）/生效 2026-12-23/复审 2027-03-31）；`c3.py` 新增 `OFFICIAL_STATUS_V2`（PASS/0/0.937292560258492/4/5/false + `multi_boot_sensitivity="5/8"`），`run_c3_official(..., official_delta=None)` 默认走 v2（每次 bootstrap 仅一次 `apply_delta_shrink(..., 0.50)` 后 `*252`，锚点 parity scope `official_v2`，不读 `s3_wrapup_metrics.json`），`official_delta=0` 保持 legacy v1 逐字段 parity；`cli.py` `run-b3b` 新增 `--official-delta`（仅 official 套件，0/0.5 合法，其它/错套件 rc=2）。
+- `C3_DISCLOSURE`/`REPORT_FIXED_DISCLOSURES`/`report.py` 同步官方协议 v2 五条披露（单日 PASS 0/99、多 boot 5/8 非跨时点稳健、94 月经济性近似中性、C4 仍 FAIL 且 S3 整体未验收、`s3_wrapup_metrics.json` 只读未改 + legacy parity）；`tests/test_risk_model_c3.py` 由 8 例扩至 15 例（四测试文件共 57 例）；产物落 `数据\研究缓存\s3_risk_model\b3_v2\`（新验收报告另存，不覆盖 `S3-B3实现验收报告.md`）。
 
 ### Changed
 
 - 根 `pyproject.toml`：`[tool.setuptools.packages.find].include` 增 `risk_model*`；`[tool.ruff].src` 增 `risk_model`（未动依赖/其它段落）。
 - 根 `README.md` 与 `tests/README.md` 最小增补（目录树/分包表/测试分组）。
+- REQ-20261223-05 U4：`run-b3b --suite official` 默认输出升级为官方 C3 协议 v2（schema `b3b.c3.official.v2`，`official_status` 五检 `4/5`、`overall_launch_checks_pass=false`）；入口名/产物文件名/退出码语义不变；legacy v1（δ=0）经 `--official-delta 0` 保留回归；`b3_v1\*` 与 `s3_wrapup_metrics.json` 只读未改。

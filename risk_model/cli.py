@@ -12,9 +12,10 @@
       `--out-dir` 不得指向 `s3_risk_model` 根；成功/parity/degradation 结果写 2 个产物，
       `all_pass=true` 退出 0，否则退出 1。
   - `run-b3b --suite {official|single-month|cross-month} --out-dir DIR
-    [--market-root PATH] [--weights-csv PATH]`（D2）
+    [--market-root PATH] [--weights-csv PATH] [--official-delta {0|0.5}]`（D2 + REQ-20261223-05 U4）
       写 `b3b_c3_{official,single_month,cross_month}.json`；`parity_check.all_pass=true`
-      退出 0，否则写产物后退出 1。
+      退出 0，否则写产物后退出 1。`--official-delta` 仅 `--suite official` 适用：
+      `0.5`（默认，官方协议 v2，δ=0.50）或 `0`（legacy 回归对照，δ=0）；其它值 rc=2。
   - `report --in-dir DIR --out PATH`（D2）
       读取 5 个 JSON 确定性渲染 Markdown 报告；缺任一输入 → 列缺项退出 1。
 退出码：0 成功 / 1 配置·运行·parity·IO 失败 / 2 argparse 用法错。
@@ -36,6 +37,7 @@ from .config import (
     load_risk_budget,
 )
 from .constants import (
+    C3_OFFICIAL_ALLOWED_DELTAS,
     DEFAULT_MARKET_ROOT,
     DEFAULT_OUT_DIR,
     DEFAULT_S3_DIR,
@@ -119,6 +121,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--weights-csv",
         default=DEFAULT_WEIGHTS_CSV,
         help="既有 gmv_con 权重 CSV（s3_weights.csv，只读）",
+    )
+    p_b3b.add_argument(
+        "--official-delta",
+        type=float,
+        default=None,
+        help=(
+            "仅 --suite official 适用：0.5=官方协议 v2（默认，δ=0.50）；"
+            "0=legacy δ=0 回归对照；其它值拒绝（rc=2）"
+        ),
     )
 
     p_report = sub.add_parser(
@@ -240,6 +251,16 @@ def _write_json_file(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _cmd_run_b3b(args: argparse.Namespace) -> int:
+    official_delta = getattr(args, "official_delta", None)
+    if official_delta is not None and args.suite != "official":
+        print("RISK_MODEL_ERROR: --official-delta 仅适用于 --suite official", file=sys.stderr)
+        return 2
+    if official_delta is not None and float(official_delta) not in C3_OFFICIAL_ALLOWED_DELTAS:
+        print(
+            f"RISK_MODEL_ERROR: --official-delta 仅允许 0 或 0.5（得 {official_delta}）",
+            file=sys.stderr,
+        )
+        return 2
     if _is_forbidden_out_dir(args.out_dir):
         print(
             f"RISK_MODEL_ERROR: --out-dir 不得指向 s3_risk_model 根（防覆盖既有证据）：{args.out_dir}",
@@ -257,7 +278,9 @@ def _cmd_run_b3b(args: argparse.Namespace) -> int:
         )
         return 1
     if args.suite == "official":
-        payload = run_c3_official(market, market_root=args.market_root)
+        payload = run_c3_official(
+            market, market_root=args.market_root, official_delta=official_delta
+        )
     elif args.suite == "single-month":
         payload = run_c3_single_month(market, market_root=args.market_root)
     else:

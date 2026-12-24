@@ -128,20 +128,39 @@ C3_SCHEMA_OFFICIAL = "b3b.c3.official.v1"
 C3_SCHEMA_SINGLE_MONTH = "b3b.c3.single_month.v1"
 C3_SCHEMA_CROSS_MONTH = "b3b.c3.cross_month.v1"
 C3_DISCLOSURE = (
+    "官方 C3 协议 v2：δ=0.50 单日 strict PASS（boot_date=20261130、B=100、seed=20261217、"
+    "window=252；n=99、0/99 资产 ratio≥1、ratio_max=0.937292560258492〔≈0.9373〕、"
+    "worst=002142.SZ、n_feasible_boot=100）；审批 approver=用户（卡夏）、生效 2026-12-23、"
+    "复审到期 2027-03-31。",
+    "多 boot_date 敏感性（2023-06~2025-11 共 8 个历史月末）：δ=0.50 strict PASS 5/8"
+    "（ratio_max max=1.1216）、δ=0 0/8 → 非跨时点稳健，仅披露非硬判据；"
+    "官方协议仍为单 boot_date=20261130 口径。",
+    "δ=0.50 的 94 月重优化经济性近似中性（毛年化 10.78%→10.78%、成本后净年化 10.64%→10.64%）；"
+    "收益来自权重稳定性/风险份额约束改善，非收益/成本提升证据。",
+    "C4 仍无 alpha FAIL、S3 五道上线检查 4/5、S3 整体未验收（不表述为 S3 上线通过）；"
+    "δ=0.50 为官方 C3 协议 v2 默认，不替换 gmv_con、不作为上线依据。",
+    "s3_wrapup_metrics.json 只读未改（sha256 fbb0f2b7bcdecb9116bc2438b15f1c956df9da39e710539104e0169cadf536c5）；"
+    "δ=0 legacy parity 保留（--official-delta 0 回归对照，schema b3b.c3.official.v1）。",
     "时间外推为未参与 δ 选择的历史月份，不是未来样本 OOS（2027+ 待未来数据）；"
     "仅评价权重稳定性，未评价收益/回撤/成本。",
-    "M4（δ=0.50）仅通过预注册的跨月稳定判据（时间外推 7/7 PASS），"
-    "不改官方 C3 判定、不替换 gmv_con、不作为上线依据。",
-    "官方 C3 严格判据未改、官方判定仍 FAIL（1/99 资产 ratio≥1，max=1.063）；"
-    "S3 五道上线检查仍 3/5、S3 整体未验收；s3_wrapup_metrics.json 只读未改。",
 )
 
-# ── D2/B3-B：报告 §5.6 固定披露句（逐字，缺一不可） ─────────
+# ── D2/B3-B：报告 §5.6 固定披露句（逐字，缺一不可；REQ-20261223-05 U4 起同步官方协议 v2 五条） ──
 REPORT_FIXED_DISCLOSURES = (
-    "官方 C3 严格判据未改、官方判定仍 FAIL（1/99 资产 ratio≥1，max=1.063）；"
-    "S3 五道上线检查仍 3/5、S3 整体未验收；`s3_wrapup_metrics.json` 只读未改。",
-    "M4（δ=0.50）仅通过预注册的跨月『稳定判据』（时间外推 7/7 PASS），"
-    "不改官方 C3 判定、不替换 `gmv_con`、不作为上线依据。",
+    "官方 C3 协议 v2：δ=0.50 单日 strict PASS（boot_date=20261130、B=100、seed=20261217、"
+    "window=252；n=99、0/99 资产 ratio≥1、ratio_max=0.937292560258492〔≈0.9373〕、"
+    "worst=002142.SZ、n_feasible_boot=100）；审批 approver=用户（卡夏）、生效 2026-12-23、"
+    "复审到期 2027-03-31。",
+    "多 boot_date 敏感性（2023-06~2025-11 共 8 个历史月末）：δ=0.50 strict PASS 5/8"
+    "（ratio_max max=1.1216）、δ=0 0/8 → 非跨时点稳健，仅披露非硬判据；"
+    "官方协议仍为单 boot_date=20261130 口径。",
+    "δ=0.50 的 94 月重优化经济性近似中性（毛年化 10.78%→10.78%、成本后净年化 10.64%→10.64%）；"
+    "收益来自权重稳定性/风险份额约束改善，非收益/成本提升证据。",
+    "C4 仍无 alpha FAIL、S3 五道上线检查 4/5、S3 整体未验收（不表述为 S3 上线通过）；"
+    "δ=0.50 为官方 C3 协议 v2 默认，不替换 `gmv_con`、不作为上线依据。",
+    "`s3_wrapup_metrics.json` 只读未改"
+    "（sha256 fbb0f2b7bcdecb9116bc2438b15f1c956df9da39e710539104e0169cadf536c5）；"
+    "δ=0 legacy parity 保留（`--official-delta 0` 回归对照，schema `b3b.c3.official.v1`）。",
     "时间外推为未参与 δ 选择的历史月份，不是未来样本 OOS（2027+ 待未来数据）；"
     "仅评价权重稳定性，未评价收益/回撤/成本。",
     "风险预算不可行月的默认降级为回退 legacy gmv_con + 0.8 haircut；"
@@ -154,3 +173,23 @@ REPORT_FIXED_DISCLOSURES = (
     "不重开小盘多头转化（2026-12-20 FAIL 停止清单）；"
     "不改 S2 N=10、S4 冻结、S5/S6；不写生产库/旧 run/`experiments.jsonl`/`known_gaps.json`。",
 )
+
+# ── REQ-20261223-05 U4/B 篇：官方 C3 协议 v2（δ=0.50 固化；只新增，不动 v1/legacy 常量） ──
+C3_OFFICIAL_DELTA = 0.5
+C3_OFFICIAL_ALLOWED_DELTAS = (0.0, 0.5)  # CLI/运行期合法值（0=仅 legacy 回归）
+C3_SCHEMA_OFFICIAL_V2 = "b3b.c3.official.v2"
+C3_OFFICIAL_V2_ANCHORS = {
+    "n_assets": 99,
+    "ratio_max": 0.937292560258492,
+    "share_lt_1": 1.0,
+    "n_ratio_ge_1": 0,
+    "n_feasible_boot": 100,
+    "worst_asset": "002142.SZ",
+}
+C3_OFFICIAL_V2_APPROVAL = {
+    "protocol": "c3_official_v2",
+    "approver": "用户（卡夏）",
+    "effective_date": "2026-12-23",
+    "review_by": "2027-03-31",
+    "decision": "采纳官方 C3 协议 v2（C3_OFFICIAL_DELTA=0.50）",
+}

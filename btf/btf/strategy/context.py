@@ -43,6 +43,13 @@ trade_date`（T 日 EOD）。
 `holder_trade_events()`（`stk_holdertrade`；装载器 `btf/data/stk_holdertrade.py`；
 事件多行 + `holder_type`/`in_de` 过滤；PIT `available_at = ann_date + 1 SSE 交易日`），
 守卫顺序同 `daily_basic_history`。
+
+两融 / 解禁访问器（REQ-20261223-05 U3）：`margin_history()`（`margin_detail`；
+装载器 `btf/data/margin.py`；`available_at = trade_date` EOD，原值无换算，
+含 ETF/LOF 原样保留，守卫顺序同 `moneyflow_history`）；`unlock_schedule()`
+（外部解禁缓存；装载器 `btf/data/unlock.py`；仅日程 5 字段，**不调用**
+`_guard_end`/`_guard_run_end`——全系统唯一显式未来窗口例外：解禁日历按静态
+排期提前可知，PIT 披露见模块 docstring / README）。
 """
 
 from __future__ import annotations
@@ -137,6 +144,9 @@ class StrategyContext:
         top_list_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
         holder_trade_loader: Callable[..., Sequence[Any]] | None = None,
+        margin_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
+        unlock_loader: Callable[..., Any] | None = None,
     ):
         """`history_cache`（**19 号 §194 Z 转正**）：引擎注入的**跨 bar 共享**
         LRU（生命周期归引擎，`Engine.run()` 开头重建）；缺省 None ⇒ 本 ctx 自建
@@ -159,7 +169,12 @@ class StrategyContext:
         **fail-loud**（`RuntimeError`，文案含 `moneyflow_loader`）。
         `top_list_loader` / `holder_trade_loader`（**REQ-20261222-01**）：run 级只读
         装载器（`btf/data/top_list.py` / `btf/data/stk_holdertrade.py`）；缺省 None ⇒
-        对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。"""
+        对应访问器 **fail-loud**（`RuntimeError`，文案含各 loader 名）。
+        `margin_loader` / `unlock_loader`（**REQ-20261223-05 U3**）：run 级只读
+        装载器（`btf/data/margin.py` / `btf/data/unlock.py`）；缺省 None ⇒
+        `margin_history()` / `unlock_schedule()` **fail-loud**（`RuntimeError`，
+        文案含各 loader 名）。`unlock_schedule()` 为显式未来窗口例外（不调
+        `_guard_end`/`_guard_run_end`）。"""
         self._now = now
         self._portfolio = portfolio
         self._data = data
@@ -193,6 +208,8 @@ class StrategyContext:
         self._industry_loader = industry_loader
         self._top_list_loader = top_list_loader
         self._holder_trade_loader = holder_trade_loader
+        self._margin_loader = margin_loader
+        self._unlock_loader = unlock_loader
 
     # ── 数据访问（只读，前视封堵）──
     def universe(self) -> Sequence[Instrument]:
@@ -419,6 +436,77 @@ class StrategyContext:
         hi = bisect_right(dates, end)
         lo = max(0, hi - n_bars)
         return list(zip(dates[lo:hi], values[lo:hi], strict=True))
+
+    def margin_history(
+        self, symbol: str, end: TradingDate, n_bars: int, field: str = "rqye"
+    ) -> list[tuple[TradingDate, float | None]]:
+        """截至 end 的最近 n_bars 个交易日两融明细点（升序）。
+
+        数据源 `margin_detail`（REQ-20261223-05 U3-E；装载器 `btf/data/margin.py`）。
+        `available_at = trade_date`（T 日 EOD，on_close 可读 / on_open 当日拒）。
+        守卫顺序同 `moneyflow_history`（未注入 loader → `RuntimeError` 文案含
+        `margin_loader` → `_guard_end` → `_guard_run_end` → n_bars<=0 → `[]`
+        → `loader(symbol, field)` → `bisect_right(dates, end)` 取末 n_bars）。
+        无该 symbol 行 → `[]`；行内缺值 → `(date, None)` 保留行位；0/负值不剔除；
+        field 白名单 `MARGIN_FIELDS`（8 数值列：rzye/rqye/rzmre/rqyl/rzche/
+        rqchl/rqmcl/rzrqye），非白名单 `ValueError`；**原值无换算**（元/股），
+        含 ETF/LOF 原样保留。
+        """
+        if self._margin_loader is None:
+            raise RuntimeError("本引擎装配未注入 margin_loader（margin_detail 两融明细不可用）")
+        self._guard_end(end, api="margin_history")
+        self._guard_run_end(end, api="margin_history")
+        if n_bars <= 0:
+            return []
+        dates, values = self._margin_loader(symbol, field)
+        hi = bisect_right(dates, end)
+        lo = max(0, hi - n_bars)
+        return list(zip(dates[lo:hi], values[lo:hi], strict=True))
+
+    def unlock_schedule(
+        self, symbol: str, end: TradingDate, horizon_trading_days: int = 60
+    ) -> list[tuple[TradingDate, dict[str, Any]]]:
+        """未来窗口解禁日程：`(end, 第 horizon 个 SSE 开市日]` 内事件（升序）。
+
+        数据源：外部解禁缓存（REQ-20261223-05 U3-C；装载器 `btf/data/unlock.py`）。
+        返回 `[(unlock_date, {"release_shares", "actual_unlock_shares",
+        "release_ratio_float_mv", "limit_share_type"}), ...]`（仅日程 5 字段；
+        事后 4 字段永不输出；缺值 `None` 保留事件）。
+
+        **显式未来窗口例外（PIT 披露）**：无公告日；解禁日历按静态排期提前
+        可知，**本方法不调用 `_guard_end` / `_guard_run_end`**——`on_open` /
+        `on_close` 两阶段均可见未来日程，`end > run.end` 亦不拒；是唯一
+        「未来窗口可见」例外，**不是 as-of 历史序列**。缓存右删失截至
+        2025-12-31。守卫顺序：未注入 loader → `RuntimeError`（文案含
+        `unlock_loader`）→ 参数校验（symbol 非空、horizon 为 int 非 bool 且
+        1..120）→ `end.to_ymd()` → `loader.window(...)`。
+        """
+        if self._unlock_loader is None:
+            raise RuntimeError("本引擎装配未注入 unlock_loader（unlock_schedule 解禁日程不可用）")
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("unlock_schedule: symbol 必须是非空字符串（如 '000001.SZ'）")
+        if (
+            isinstance(horizon_trading_days, bool)
+            or not isinstance(horizon_trading_days, int)
+            or not 1 <= horizon_trading_days <= 120
+        ):
+            raise ValueError(
+                f"unlock_schedule: horizon_trading_days 须为 1..120 的整数，"
+                f"得 {horizon_trading_days!r}"
+            )
+        events = self._unlock_loader.window(symbol.strip(), end.to_ymd(), horizon_trading_days)
+        return [
+            (
+                ev.unlock_date,
+                {
+                    "release_shares": ev.release_shares,
+                    "actual_unlock_shares": ev.actual_unlock_shares,
+                    "release_ratio_float_mv": ev.release_ratio_float_mv,
+                    "limit_share_type": ev.limit_share_type,
+                },
+            )
+            for ev in events
+        ]
 
     def industry(self, symbol: str, end: TradingDate) -> str | None:
         """截至 end 的申万 L1 行业名（None=无分类/未覆盖/退市）。

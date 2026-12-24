@@ -250,9 +250,7 @@ def _allowed_update_dates():
 
         ds = recent_trade_dates(3, end_date=today)
     except Exception as exc:
-        raise SOURCE_INCOMPLETE(
-            "交易日历不可用，无法确认最近已收盘交易日，保守不写库"
-        ) from exc
+        raise SOURCE_INCOMPLETE("交易日历不可用，无法确认最近已收盘交易日，保守不写库") from exc
     cand = [d for d in ds if d <= today] if now.hour >= 15 else [d for d in ds if d < today]
     if not cand:
         raise SOURCE_INCOMPLETE("交易日历候选为空，无法确认最近已收盘交易日，保守不写库")
@@ -344,8 +342,7 @@ def evaluate_vix100(headers, content: bytes, now=None, allowed_dates=None, label
         raise SOURCE_INCOMPLETE(f"{label} 无可用 time 值，无法确认日内完整性")
     if min(minutes) > 9 * 60 + 31:
         raise SOURCE_INCOMPLETE(
-            f"{label} 首行时刻 {min(minutes) // 60}:{min(minutes) % 60:02d} 晚于 9:31，"
-            "日内不完整"
+            f"{label} 首行时刻 {min(minutes) // 60}:{min(minutes) % 60:02d} 晚于 9:31，日内不完整"
         )
     if max(minutes) < 15 * 60:
         raise SOURCE_INCOMPLETE(

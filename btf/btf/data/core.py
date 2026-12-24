@@ -462,6 +462,12 @@ class YearTableStore:
 
         return pr.read_file(table, self.root, year=year, columns=columns)
 
+    def read_external_table(self, path, *, columns: Sequence[str] | None = None):
+        """外部单文件只读表读取（REQ-20261223-05 W4）：委托 `parquet_reader`。"""
+        from btf.data import parquet_reader as pr
+
+        return pr.read_external_table(path, columns=columns)
+
     def schema_names(self, table: str, *, year: int | None = None) -> list[str]:
         """列名清单（读 schema，零数据代价）；无文件 → `[]`。"""
         from btf.data import parquet_reader as pr

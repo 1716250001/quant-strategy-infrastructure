@@ -153,7 +153,9 @@ def _leaf_col_index(pf: pq.ParquetFile, name: str) -> int | None:
     return None
 
 
-def _date_minmax_file(pf: pq.ParquetFile, path: Path, date_col: str) -> tuple[str | None, str | None]:
+def _date_minmax_file(
+    pf: pq.ParquetFile, path: Path, date_col: str
+) -> tuple[str | None, str | None]:
     names = pf.schema_arrow.names
     if date_col not in names:
         return None, None
@@ -332,9 +334,7 @@ def verify_manifest(manifest: dict, market_dir: Path) -> list[str]:
             continue
         for field in ("rows", "date_col", "date_min", "date_max", "pk", "schema_sha256"):
             if field in exp and exp[field] != act[field]:
-                diffs.append(
-                    f"tables.{t}.{field}: manifest={exp[field]!r} 当前={act[field]!r}"
-                )
+                diffs.append(f"tables.{t}.{field}: manifest={exp[field]!r} 当前={act[field]!r}")
         efiles = {
             f.get("path"): f
             for f in (exp.get("files") or [])
@@ -452,7 +452,13 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path = Path(args.manifest)
         expected = json.loads(manifest_path.read_text(encoding="utf-8"))
         diffs = verify_manifest(expected, market_dir)
-    except (ManifestError, OSError, UnicodeDecodeError, json.JSONDecodeError, pa.ArrowException) as exc:
+    except (
+        ManifestError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        pa.ArrowException,
+    ) as exc:
         print(f"[error] verify 失败：{exc}", file=sys.stderr)
         return 2
     payload = {

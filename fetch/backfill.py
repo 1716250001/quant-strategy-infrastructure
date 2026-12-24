@@ -118,9 +118,10 @@ def _try_capture_raw(name, df, where, command="backfill"):
         return None, True
     try:
         return capture_raw_df(name, df, command=command), True
-    except Exception as exc:  # noqa: BLE001 —— 消息已带 raw_snapshot 前缀
+    except Exception as exc:
         print(f"  [ERROR] raw_snapshot {name} {where}: {exc}")
         return None, False
+
 
 BACKFILL_DIR_ROOT = MARKET_DATA_DIR  # 各 target 在 market_data 下建同名目录
 
@@ -552,9 +553,7 @@ def run_target(
                 if _pend and is_registry_table(name):
                     _cnts, _bid = _pend
                     for _dk in sorted(_cnts):
-                        record_ingest_event(
-                            name, _dk, int(_cnts[_dk]), command, batch_id=_bid
-                        )
+                        record_ingest_event(name, _dk, int(_cnts[_dk]), command, batch_id=_bid)
             cp.mark_fetched(name)  # CC-FIX-7：每次 flush 记一次表级拉取时间
 
         _batch = ByCodeBatchWriter(
@@ -1277,9 +1276,7 @@ def run_target(
                 if _pend and is_registry_table(name):
                     _cnts, _bid = _pend
                     for _dk in sorted(_cnts):
-                        record_ingest_event(
-                            name, _dk, int(_cnts[_dk]), command, batch_id=_bid
-                        )
+                        record_ingest_event(name, _dk, int(_cnts[_dk]), command, batch_id=_bid)
 
         ensure_dir(target_dir)
         writer = SingleBatchWriter(
@@ -1334,9 +1331,7 @@ def run_target(
             "name": name,
             "est": est,
             "done": stat["ok"],
-            "fail": int(stat.get("fail") or 0)
-            + int(getattr(writer, "write_fail", 0))
-            + m_fail[0],
+            "fail": int(stat.get("fail") or 0) + int(getattr(writer, "write_fail", 0)) + m_fail[0],
         }
 
     # DB-R10 R10-1d：by_code 的默认拉取走 fetch.base.ts_fetch（其 extra_params 支持

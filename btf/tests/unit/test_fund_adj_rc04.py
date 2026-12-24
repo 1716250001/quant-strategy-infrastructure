@@ -28,8 +28,9 @@ class TestFundAdjRegistration:
         # （新增 `fund_basic`）；**REQ-20261216-01（2026-12-16）**：21 → 24
         # （新增 `income` / `index_member_hist` / `index_classify`）；
         # **REQ-20261222-01（2026-12-22）**：24 → 26（新增 `top_list` /
-        # `stk_holdertrade`）；断言随规范变更更新，非弱化。
-        assert len(TABLES) == 26
+        # `stk_holdertrade`）；**REQ-20261223-05（2026-12-23）**：26 → 27
+        # （新增 `margin_detail`）；断言随规范变更更新，非弱化。
+        assert len(TABLES) == 27
 
     def test_meta_fields(self):
         meta = TABLES["fund_adj"]

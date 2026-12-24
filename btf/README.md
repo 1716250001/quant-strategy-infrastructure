@@ -51,7 +51,7 @@ btf/
 ├─ schemas/          配置 JSON Schema（backtest.v1.json，唯一一份）
 ├─ examples/         示例策略 rotation.py + 示例配置（不进 wheel）
 ├─ tools/            常驻工具 32 个（门禁脚本 / 对账 / 复跑 / 冷备 / 审计 / 自检 / 台账）
-├─ tests/            2302 项（l1–l5 + smoke 五层）
+├─ tests/            2340 项（l1–l5 + smoke 五层）
 ├─ benchmarks/       B1–B5 基准留档
 ├─ CHANGELOG.md      版本留痕（Keep a Changelog）
 └─ pyproject.toml    ruff + import-linter 十契约 + pytest 标记
@@ -88,21 +88,38 @@ run:
 - **ETF 场景必需 `metadata/fund_basic.parquet`**（`fund_type`／`benchmark` 供 CC-2 判定涨跌幅档位）；**缺表即 fail-closed 拒跑**。
 - **外部输入表纳入指纹（`data.extra_tables`）**：策略经 `ctx.index_history` /
   `ctx.valuation_history` / `ctx.fundamental_history` / `ctx.daily_basic_history` /
-  `ctx.moneyflow_history` / `ctx.industry` / `ctx.top_list_history` /
-  `ctx.holder_trade_events` 读取的 `index_daily` /
+  `ctx.moneyflow_history` / `ctx.margin_history` / `ctx.industry` /
+  `ctx.top_list_history` / `ctx.holder_trade_events` 读取的 `index_daily` /
   `index_dailybasic` / `daily_basic` / `fina_indicator` / `income` /
-  `moneyflow` / `index_classify` / `index_member_hist` / `stk_holdertrade` /
-  `top_list` 默认**不在**
+  `moneyflow` / `margin_detail` / `index_classify` / `index_member_hist` /
+  `stk_holdertrade` / `top_list` 默认**不在**
   `data_version` 表集内——需在配置显式声明，如 `data.extra_tables: [index_daily]`。
-  白名单为十一表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
+  白名单为十二表（`daily_basic` / `fina_indicator` / `income` / `index_classify` /
   `index_daily` / `index_dailybasic` / `index_member_hist` / `index_weight` /
-  `moneyflow` / `stk_holdertrade` / `top_list`，真源
+  `margin_detail` / `moneyflow` / `stk_holdertrade` / `top_list`，真源
   `btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED` 与 Schema `enum` 双处同源；
   REQ-20261216-01 由三表扩为八表；REQ-20261217-02 扩为九表 +`moneyflow`；
-  REQ-20261222-01 扩为十一表 +`stk_holdertrade`/`top_list`）；
+  REQ-20261222-01 扩为十一表 +`stk_holdertrade`/`top_list`；
+  REQ-20261223-05 扩为十二表 +`margin_detail`）；
   **声明即契约**：表缺失或零行 ⇒ 装配期 `ConfigError`（内存 Feed 同样拒跑）。
   `universe.source=index` 时 `index_weight` **自动**纳入，无需声明
   （REQ-20261213-02）；新表不入 `anchor_date` 水位（`_PRICE_TABLES` 不变）。
+- **解禁外部缓存（`data.unlock_cache`，REQ-20261223-05）**：`ctx.unlock_schedule` 的
+  数据源是研究缓存 `restricted_release_2010_2025_raw.parquet`（非主库表、**不入
+  `tables_meta`**），须在配置显式声明路径与 sha256，缺失/漂移即 `UnlockDataError`：
+
+  ```yaml
+  data:
+    unlock_cache:
+      path: "D:/量化策略/数据/研究缓存/s2_external/restricted_release_2010_2025_raw.parquet"
+      sha256: "76bd7c76e426614934a6cfd6bea228dd6190192b7d827dc855cb461c30f96561"
+  ```
+
+  可用环境变量 `BTFTOOL_UNLOCK_CACHE_PATH` / `BTFTOOL_UNLOCK_CACHE_SHA256` 覆盖（仅
+  `BTFTOOL_` 前缀）；未声明且无覆盖 ⇒ 不构造 loader、零读盘、对 `data_version` 零影响。
+  **声明即契约**：该缓存以 `external_sources={"unlock_cache": {"path", "sha256"}}`
+  披露并纳入 `data_version` 指纹（`content_hash` 与 `DataVersionFingerprint.digest`
+  均随 `sha256` 变化；未声明时逐位不变），不入 `extra_tables` 表集、不入 `anchor_date` 水位。
 
 ---
 
@@ -288,7 +305,9 @@ class ReplicateWeighted(StrategyBase):
 
 REQ-20261216-01 新增三个只读访问器 + REQ-20261217-02 新增 `moneyflow_history`
 （第四个）+ REQ-20261222-01 新增 `top_list_history` / `holder_trade_events`
-（第五/第六个），守卫与 `valuation_history` / `index_history` 同构（未注入 loader ⇒
+（第五/第六个）+ REQ-20261223-05 新增 `margin_history` / `unlock_schedule`
+（第七/第八个），除 `unlock_schedule` 按契约**不调** PIT/区间守卫外，其余守卫与
+`valuation_history` / `index_history` 同构（未注入 loader ⇒
 `RuntimeError`；`_guard_end` + `_guard_run_end`；`n_bars <= 0` ⇒ `[]` 不触
 loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
 
@@ -307,7 +326,7 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   `daily_basic`（loader `btf/data/daily_basic.py`）。返回
   `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
   trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
-  `pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`，**`total_mv` 单位元**（库内万元
+  `pe_ttm / pb / total_mv / circ_mv / turnover_rate / turnover_rate_f / dv_ttm`，**`total_mv` / `circ_mv` 单位元**（库内万元
   ×10000，取 `tables_meta.DAILY_BASIC.conversions` 单一真源），`dv_ttm` 为百分数
   原值不换算（REQ-20261217-02），`turnover_rate_f` 为自由流通换手率百分数原值
   不换算（REQ-20261222-01）；缺失保留
@@ -343,6 +362,16 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   `change_vol/total_share*100`），缺值 `None` 保留行位；无可见事件 `[]`；
   缺年文件/缺列/空或异码 `ts_code`/非法 `ann_date`/非法枚举/无下一 SSE 开市日/
   `trade_cal` 缺失 fail-loud。
+- **`ctx.margin_history(symbol, end, n_bars, field="rqye")`** —— 数据源
+  `margin_detail`（loader `btf/data/margin.py`；REQ-20261223-05）。返回
+  `list[(date, value|None)]`（升序、末 `n_bars` 个交易日）；`available_at =
+  trade_date`（T 日 EOD：`on_close` 可读 / `on_open` 当日拒）；字段白名单
+  `MARGIN_FIELDS` 8 列（`rzye / rqye / rzmre / rqyl / rzche / rqchl / rqmcl /
+  rzrqye`，与 `config.MARGIN_PIT_FIELDS` 双源同源），**原值无换算**（
+  `tables_meta.MARGIN.conversions` 为空）；缺失保留 `(date, None)` 行位、0/负值
+  不剔除；无该 symbol 行 → `[]`；含 ETF/LOF 原样保留；缺年文件/缺列/空或异码
+  `ts_code`/非法 `trade_date`（含年份与年文件不一致）/重复 `(ts_code, trade_date)`
+  fail-loud。
 - **`ctx.industry(symbol, end) -> str | None`** —— 数据源 `index_member_hist`（L1）
   + `index_classify`（loader `btf/data/industry.py`）。区间半开
   `in_date <= end < coalesce(out_date, 99999999)`（`end == out_date` 已退出）；
@@ -350,17 +379,38 @@ loader；下界跨 `run.period.start`，`end` 截断在 ctx）：
   `latest_in_date` / `index_code_asc`），发生消歧计数 `overlap_resolved_count`
   且首次 `logger.warning` 披露；名称按 `src`（SW2014/SW2021）消歧；无分类/
   未覆盖/退市 → `None`；缺文件/缺列/非法日期/重复键/未分类 code fail-loud。
-- **注入与缓存**：`runtime._run_engine` 每次 run 构造六个 loader 实例（`fundamental` /
-  `daily_basic` / `moneyflow` / `industry` / `top_list` / `holder_trade`）并注入
+- **`ctx.unlock_schedule(symbol, end, horizon_trading_days=60) -> list[(TradingDate, dict)]`**
+  —— 数据源解禁外部缓存（loader `btf/data/unlock.py`；REQ-20261223-05；**不入
+  `tables_meta`**，经 `data.unlock_cache` 显式声明）。返回 `(end, horizon_end]`
+  内解禁事件升序列表（`horizon_end` 为 `end` 之后第 `horizon_trading_days` 个
+  SSE 开市日；`bisect_right` 后取第 h 个，`end` 当日事件不含）；每项 dict 固定
+  四键：`release_shares / actual_unlock_shares / release_ratio_float_mv /
+  limit_share_type`（**事后字段隔离**：`实际解禁市值 / 解禁前20日涨跌幅 /
+  解禁后20日涨跌幅 / 解禁前一交易日收盘价` 不入投影、不进输出；`unlock_date`
+  在 tuple 第一项）；`limit_share_type` 缺失/空白 → `None` 保留事件；
+  **PIT 例外披露**：无公告日（日历提前可知，`on_open`/`on_close` 均可见
+  未来日程）、`end > run.end` 不拒、**不调** `_guard_end`/`_guard_run_end`；
+  右删失 2025-12-31、周末解禁日合法；守卫顺序：loader 未注入 ⇒ `RuntimeError`
+  含 `unlock_loader` → `symbol` 空 / `horizon_trading_days` 非 int（含 bool）或
+  不在 `1..120` ⇒ `ValueError` → `loader.window`（`trade_cal` 缺失/缺列/无开市日/
+  不足 h 日 ⇒ `UnlockDataError`）；代码映射 `UNLOCK_CODE_RULES`：`920→.BJ`、
+  `6→.SH`、`0/2/3→.SZ`、`4/8→.BJ`，否则 `UnlockDataError`；`preflight()` 校验
+  存在/非空/sha256/缺列（错误含路径与原因）；构造零 IO，首次调用整表一次装载
+  （`load_count == 1`），失败不缓存半成品。
+- **注入与缓存**：`runtime._run_engine` 每次 run 构造八个 loader 实例（`fundamental` /
+  `daily_basic` / `moneyflow` / `industry` / `top_list` / `holder_trade` /
+  `margin` / `unlock`）并注入
   `Engine` → `StrategyContext`（构造零 IO；按 symbol/字段缓存原始行，二次调用
   不增长 `load_count`）；未使用新访问器的策略/配置零额外读盘。
-- **指纹**：六访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
-  `moneyflow` / `index_classify` / `index_member_hist` / `stk_holdertrade` /
-  `top_list` 均须经
-  `data.extra_tables` 显式声明才纳入 `data_version`（白名单十一表，与 Schema
+- **指纹**：访问器涉及的 `daily_basic` / `fina_indicator` / `income` /
+  `moneyflow` / `margin_detail` / `index_classify` / `index_member_hist` /
+  `stk_holdertrade` / `top_list` 均须经
+  `data.extra_tables` 显式声明才纳入 `data_version`（白名单十二表，与 Schema
   `enum` 双源同源）；声明后新表也
-  **不入** `anchor_date` 水位。与 `common.reader` 的逐位对拍见
-  `代码/tests/test_pit_conformance.py`（CF1–CF8）。
+  **不入** `anchor_date` 水位。`unlock_schedule` 的数据源为外部缓存，不经
+  `extra_tables`，经 `data.unlock_cache` 以 `external_sources` 纳入指纹（见 §5）。
+  与 `common.reader` 的逐位对拍见
+  `代码/tests/test_pit_conformance.py`（CF1–CF9）、`代码/tests/test_valuation_pit.py`。
 
 ---
 

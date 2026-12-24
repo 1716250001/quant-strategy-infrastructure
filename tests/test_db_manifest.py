@@ -109,7 +109,14 @@ class TestBuild:
     def test_build_deterministic_fields_and_metadata(self, market: Path, tmp_path: Path):
         out1 = tmp_path / "m1.json"
         out2 = tmp_path / "m2.json"
-        args = ["--tables", "daily,stock_basic,index_weight", "--as-of", "20240131", "--snapshot-id", "s1"]
+        args = [
+            "--tables",
+            "daily,stock_basic,index_weight",
+            "--as-of",
+            "20240131",
+            "--snapshot-id",
+            "s1",
+        ]
         assert _build(market, out1, *args) == 0
         assert _build(market, out2, *args) == 0
         assert out1.read_bytes() == out2.read_bytes()
@@ -187,9 +194,7 @@ class TestVerify:
         out = tmp_path / "m.json"
         assert _build(market, out, "--tables", "daily,stock_basic,index_weight") == 0
         capsys.readouterr()
-        rc = mf.main(
-            ["verify", "--manifest", str(out), "--market-dir", str(market), "--json"]
-        )
+        rc = mf.main(["verify", "--manifest", str(out), "--market-dir", str(market), "--json"])
         payload = json.loads(capsys.readouterr().out)
         assert rc == 0 and payload["ok"] is True and payload["n_diffs"] == 0
         assert payload["n_tables"] == 3
@@ -198,7 +203,9 @@ class TestVerify:
         out = tmp_path / "m.json"
         assert _build(market, out, "--tables", "daily,index_weight") == 0
         pq.write_table(
-            pa.Table.from_pylist([*_DAILY_ROWS, {"ts_code": "000002.SZ", "trade_date": "20240102", "amount": 1.0}]),
+            pa.Table.from_pylist(
+                [*_DAILY_ROWS, {"ts_code": "000002.SZ", "trade_date": "20240102", "amount": 1.0}]
+            ),
             market / "daily" / "2024.parquet",
         )
         capsys.readouterr()
@@ -231,7 +238,10 @@ class TestVerify:
         # --market-dir 传上级目录自动落 market_data；快照副本交叉校验 rc=0
         assert mf.main(["verify", "--manifest", str(out), "--market-dir", str(snap_root)]) == 0
         # 篡改副本 → rc=1
-        pq.write_table(pa.Table.from_pylist(_DAILY_ROWS[:1]), snap_root / "market_data" / "daily" / "2024.parquet")
+        pq.write_table(
+            pa.Table.from_pylist(_DAILY_ROWS[:1]),
+            snap_root / "market_data" / "daily" / "2024.parquet",
+        )
         assert mf.main(["verify", "--manifest", str(out), "--market-dir", str(snap_root)]) == 1
         # 最小重建校验：只复制两张小表到独立目录 → build+verify rc=0
         mini = tmp_path / "mini" / "market_data"
@@ -270,13 +280,17 @@ class TestVerify:
         legacy_entry["n_dates"] = 5
         legacy_path.write_text(json.dumps(legacy, sort_keys=True, indent=2), encoding="utf-8")
         capsys.readouterr()
-        rc = mf.main(["verify", "--manifest", str(legacy_path), "--market-dir", str(market), "--json"])
+        rc = mf.main(
+            ["verify", "--manifest", str(legacy_path), "--market-dir", str(market), "--json"]
+        )
         out_json = json.loads(capsys.readouterr().out)
         assert rc == 1 and any("n_dates" in d for d in out_json["diffs"])
 
     def test_verify_bad_or_missing_manifest_rc2(self, market: Path, tmp_path: Path):
         assert (
-            mf.main(["verify", "--manifest", str(tmp_path / "nope.json"), "--market-dir", str(market)])
+            mf.main(
+                ["verify", "--manifest", str(tmp_path / "nope.json"), "--market-dir", str(market)]
+            )
             == 2
         )
         for bad in (

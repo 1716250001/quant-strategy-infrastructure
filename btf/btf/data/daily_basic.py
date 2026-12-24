@@ -13,11 +13,11 @@
 - **缓存归属**：键 `(symbol, field)`，值是不可变 tuple；由 `runtime._run_engine`
   每次 run 构造一个实例（ctx 每 bar 重建，缓存放 ctx 会逐日重读年文件）。
 - **字段白名单**：`DAILY_BASIC_FIELDS`（`pe_ttm / pb / total_mv / turnover_rate /
-  turnover_rate_f / dv_ttm`，与 `config.DAILY_BASIC_PIT_FIELDS` 一致：CF2）；
+  turnover_rate_f / dv_ttm / circ_mv`，与 `config.DAILY_BASIC_PIT_FIELDS` 一致：CF2）；
   非白名单 → `ValueError`。`dv_ttm` 为百分数原值（与 `dv_ratio` 同单位，不做换算）；
   `turnover_rate_f` 为自由流通换手率百分数原值（与 `turnover_rate` 同口径，不做换算）。
 - **单位换算**：取 `tables_meta.DAILY_BASIC.conversions` 单一真源
-  （`total_mv` ×10000 → 元；其余 ×1.0）。
+  （`total_mv` / `circ_mv` ×10000 → 元；其余 ×1.0）。
 - **缺失语义**：某行值缺失 → `None`（**保留行位**）；0/负值不剔除；该 symbol
   无行（ETF 如 510300.SH）→ `((), ())`。
 - **fail-loud**（`DailyBasicDataError`）：表目录无年文件 / 年文件缺列（含 `field`）/
@@ -50,7 +50,8 @@ __all__ = [
 #: 数据表（`tables_meta` 已登记：BY_YEAR，主键 `ts_code+trade_date`）
 _TABLE = DAILY_BASIC.name
 #: 字段白名单（与 config.DAILY_BASIC_PIT_FIELDS 一致；顺序即文档展示序；
-#: REQ-20261222-01：+turnover_rate_f，百分数原值无换算）
+#: REQ-20261222-01：+turnover_rate_f，百分数原值无换算；
+#: REQ-20261223-05：+circ_mv，万元→元 ×10000）
 DAILY_BASIC_FIELDS: tuple[str, ...] = (
     "pe_ttm",
     "pb",
@@ -58,6 +59,7 @@ DAILY_BASIC_FIELDS: tuple[str, ...] = (
     "turnover_rate",
     "turnover_rate_f",
     "dv_ttm",
+    "circ_mv",
 )
 #: 单位换算（单一真源：tables_meta.DAILY_BASIC.conversions；缺省 ×1.0）
 UNIT_FACTORS: dict[str, float] = {c.field: c.factor for c in DAILY_BASIC.conversions}

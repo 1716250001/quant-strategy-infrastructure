@@ -29,7 +29,9 @@ def _build_parser():
         default=None,
         help="因子版本（缺省取 registry default_version；不支持 latest）",
     )
-    parser.add_argument("--root", default=None, help="factor_value 根（默认 config.FACTOR_VALUE_DIR）")
+    parser.add_argument(
+        "--root", default=None, help="factor_value 根（默认 config.FACTOR_VALUE_DIR）"
+    )
     parser.add_argument("--market-root", default=None, help="主库根（默认 config.MARKET_DATA_DIR）")
     parser.add_argument("--json", action="store_true", help="stdout 仅输出 JSON 结果")
     return parser

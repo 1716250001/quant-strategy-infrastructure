@@ -9,8 +9,7 @@ stock_basic snapshot 自动挂接（仅生产路径，monkeypatch MARKET_DATA_DI
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
@@ -27,7 +26,7 @@ def reg(tmp_path, monkeypatch):
 
 
 def _fixed_now(h=12, m=0, s=0):
-    return datetime(2026, 12, 19, h, m, s, tzinfo=timezone.utc)
+    return datetime(2026, 12, 19, h, m, s, tzinfo=UTC)
 
 
 class TestAppendQuery:
@@ -52,9 +51,7 @@ class TestAppendQuery:
         assert snap["status"] == "unknown_history"
 
     def test_recorded_roundtrip_and_file_schema(self, reg):
-        ev = it.record_ingest_event(
-            "daily", "20261219", 5000, "daily_update", now=_fixed_now()
-        )
+        ev = it.record_ingest_event("daily", "20261219", 5000, "daily_update", now=_fixed_now())
         assert ev is not None and ev["ingest_ts"] == "2026-12-19T12:00:00Z"
         assert ev["source_ts"] is None and ev["grain"] == "date"
         assert ev["batch_id"]
@@ -83,7 +80,11 @@ class TestAppendQuery:
     def test_multiple_events_first_last_history(self, reg):
         it.record_ingest_event("daily", "20261219", 100, "daily_update", now=_fixed_now(1))
         it.record_ingest_event(
-            "daily", "20261219", 50, "daily_update", now=_fixed_now(2),
+            "daily",
+            "20261219",
+            50,
+            "daily_update",
+            now=_fixed_now(2),
             source_ts="2026-12-19T09:59:00Z",
         )
         res = it.query_ingest("daily", "20261219")
@@ -199,11 +200,14 @@ class TestDfAndErrors:
     def test_write_failure_warns_not_raises(self, tmp_path, capsys):
         bad_dir = tmp_path / "is_a_dir"
         bad_dir.mkdir()
-        assert (
-            it.record_ingest_event("daily", "20261219", 1, "x", path=str(bad_dir)) is None
-        )
+        assert it.record_ingest_event("daily", "20261219", 1, "x", path=str(bad_dir)) is None
         assert "WARN" in capsys.readouterr().err
-        assert it.record_ingest_df("daily", pd.DataFrame({"trade_date": ["20261219"]}), "x", path=str(bad_dir)) == []
+        assert (
+            it.record_ingest_df(
+                "daily", pd.DataFrame({"trade_date": ["20261219"]}), "x", path=str(bad_dir)
+            )
+            == []
+        )
 
 
 class TestCli:

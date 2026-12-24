@@ -317,6 +317,8 @@ class TestCtxApiBoundary:
         "industry",  # REQ-20261216-01：只读申万 L1 行业访问器
         "top_list_history",  # REQ-20261222-01：只读龙虎榜上榜日聚合访问器
         "holder_trade_events",  # REQ-20261222-01：只读股东增减持事件访问器
+        "margin_history",  # REQ-20261223-05：只读两融明细访问器
+        "unlock_schedule",  # REQ-20261223-05：只读解禁日程访问器（未来窗口例外）
     }
 
     def test_public_api_whitelist(self):

@@ -7,6 +7,83 @@
 
 ### 新增（Added）
 
+- **REQ-20261223-05 G3（U3）两融 `margin_detail` + 解禁外部缓存 `unlock_cache`（2026-12-23）**：
+  新增 `btf/data/margin.py`（`MARGIN_FIELDS` 8 列 `rzye/rqye/rzmre/rqyl/rzche/rqchl/rqmcl/rzrqye`
+  原值无换算；`available_at = trade_date`；fail-loud：无年文件/缺列/空或异码 `ts_code`/
+  非法 `trade_date`（含年份不一致）/重复主键；含 ETF/LOF 原样保留；构造零 IO 缓存）与
+  `btf/data/unlock.py`（`UnlockLoader(cache_path, *, expected_sha256=None, store=None)` 显式
+  路径无默认；`preflight()` 校验存在/非空/sha256/缺列；首次调用整表一次装载；`window()`
+  返回 `(end, horizon_end]` 内事件升序，`horizon_end` 为 `end` 后第 h 个 SSE 开市日；
+  `UNLOCK_FIELDS` 5 字段仅日程列，事后 4 列（解禁后信息）不入投影；`UNLOCK_CODE_RULES` 映射；
+  PIT 例外披露：无公告日/日历提前可知/右删失 2025-12-31/周末合法）；`parquet_reader.
+  read_external_table` + `YearTableStore` 委托；`tables_meta` 新增 `MARGIN`（#27）→
+  `TABLES` 26→27、`EXTRA_TABLES_ALLOWED` 11→12（+`margin_detail`，不含 unlock）与 Schema
+  `extra_tables.enum` 同步；`DAILY_BASIC` 白名单新增 `circ_mv`（×10000 元，7 元组）并同步
+  `DAILY_BASIC_FIELDS` / `DAILY_BASIC_PIT_FIELDS` / `read_daily_basic_pit`；
+  `DataVersionFingerprint.external_sources`（未声明逐位不变；声明时 `content_hash` 与
+  digest 随 `sha256` 变化并披露 `info["external_sources"]`）；Schema `data.unlock_cache`
+  （env 覆盖 `BTFTOOL_UNLOCK_CACHE_PATH` / `BTFTOOL_UNLOCK_CACHE_SHA256`）；
+  `common.reader.read_margin_pit`；`ctx.margin_history` / `ctx.unlock_schedule`（后者不调
+  PIT/区间守卫，未来窗口例外）；`Engine` / `runtime` 透传与装配 `MarginLoader` /
+  `UnlockLoader`；新增测试 `btf/tests/unit/test_margin_loader.py`、`test_unlock_loader.py`
+  与 CF2/CF9 等既有用例适配（测试计数漂移留 G5 统一刷新）。
+- **REQ-20261223-05 G4（U2）B3 九项 OBS 修复 + W2 门禁两项（2026-12-24）**：
+  ① OBS-20261216-01 `common.reader.read_financial_pit`：`include_exceptions=True` 且
+  `table != "fina_indicator"` 时统计 `report_type != rt` 被过滤的异常行 `n_drop`，
+  `n_drop>0` 向 stderr 输出一行告警（含 `table`/`rt`/`n_drop`/最多 3 条样本
+  `(ts_code,end_date,ann_date,report_type)`，文案含「不静默剔除」），`n_drop==0` 零输出，
+  返回集不变。② OBS-20261217-06 `tools/research/factor_library.py::regress` 增
+  keyword-only `min_valid: int = 0` / `dropna: bool = True`（与 `load_factors` 同语义/同校验；
+  默认与旧 complete-case 逐位一致；`dropna=False` 走 outer 并集并按最少非缺失因子过滤）。
+  ③ OBS-20261217-10 `btf/analytics/selfcheck.py::_safe_relative_evidence` 增 `evidence_root`
+  并在既有相对路径/`..`/存在性校验后追加 `resolve()` containment（越界拒绝；payload 增可选
+  `evidence_root`，`run_selfcheck` 注入，调用方同步）。④ OBS-20261217-11
+  `run_selfcheck`：显式 `--out` 不得落受管产物目录（runs/signoff/evidence/ledger），
+  违反抛 `SelfCheckError`（CLI rc=2）。⑤ OBS-20261217-12 `_scan_nodes` 删除
+  `WINSORIZE_FULL` 死分支（保留 `Attribute`/`Name`，输出不变）。⑥ OBS-20261217-14
+  `item_6` 的 `extra_tables` 改读 `config_effective.data.extra_tables`（缺省/`None` → `[]`，
+  不回落硬编码三表）。⑦ OBS-20261217-15 `tests/test_pit_conformance.py` CF8 改用动态
+  `as_of`（`MoneyflowLoader("000001.SZ","net_mf_amount")` 末日期），保留全序列逐点对拍与
+  空/None 断言。⑧ OBS-20261217-16 `fetch/daily_update.py`：micro_index 重建失败计入
+  `total_fail = fail_n + (1 if micro_failed else 0)`，汇总行/`log_event`/返回值三处统一。
+  ⑨ OBS-20261217-09 `btf/tests/unit/test_selfcheck_reference.py` 新增 item #1 junit 缺失
+  → `FAIL` + `reason_code=="missing_evidence"` 用例。W2-A：`config/tables.py`
+  `KEY_NARROW_ACK["index_global"]` 2026-12-24 重测刷新（`decided=2026-12-24`、
+  `baseline_dup=298`、`alarm_ratio=1.5` 不变，evidence 按三判据实测）；
+  `tests/test_key_narrow_ack.py` 文案断言改读 `KEY_NARROW_ACK` 值并加比例护栏边界例。
+  测试同步：`tests/test_financial_pit.py`（+2）、`tests/test_factor_library_join.py`（+4）、
+  `tests/test_daily_update_partial_fail.py`（+2）、`btf/tests/unit/test_selfcheck_signoff.py`
+  （+OBS-10 三例，符号链接越界在无权限环境 skip）、
+  `btf/tests/integration/test_selfcheck_cli.py`（+4 `--out` 受管根用例）；
+  根 pytest 676 全绿（原 2F 转绿）；`bt check` 9/10（仅插件边界基线待 G5 刷新）。
+- **REQ-20261223-05 G5（收尾）format 终批 + 独立 lint 最小修复 + 插件基线刷新 + 文档计数自洽 + 终态全门禁（2026-12-24）**：
+  ① `ruff format` 终批 **28 文件**（原 27 + `common/reader.py`；gate 同口径豁免 11 个
+  `_BOM_FILES`）：`28 files reformatted, 235 files left unchanged`，后 `ruff format --check .`
+  （gate 口径）0 files；BOM 复核 11 文件头部恰 1 BOM、全仓双 BOM 0、G4 两 BOM 文件
+  （`fetch/daily_update.py` `db9f30577cd2`、`tools/research/factor_library.py` `7d4a186bb234`）
+  未触碰。② 独立 lint 最小修复（用户 2026-12-24 授权，**9 文件** `ruff check --fix`）：
+  `Found 35 errors (35 fixed, 0 remaining)` → 复检 `ruff check .` 全清；全部为语义等价自动修
+  （RUF046 `int(len(...))`→`len(...)`；UP017 `timezone.utc`→`datetime.UTC`；RUF100 删未启用规则
+  的多余 `# noqa: BLE001`；I001 导入排序；F401 删未用 `pathlib.Path`）；其中 6 文件在 28 文件内
+  （`fetch/backfill.py`、`tests/test_ingest_registry.py`、`tests/test_raw_snapshots.py`、
+  `tools/db/index_weight_manifest.py`、`tools/db/ingest_ts.py`、`tools/db/raw_snapshots_rotate.py`），
+  3 文件在 28 文件外经同批授权最小改（`common/parquet_store.py`、`fetch/raw_snapshot.py`、
+  `tests/test_nonfinance_table_guards.py`〔仅 I001 空行位置 1 行，断言/用例零变更，bytes
+  3,582 不变〕）。③ 插件边界基线一次性刷新（`check_plugin_boundary.py --update --reason
+  "REQ-20261223-05 U2+U3 btf 核心契约扩展"`）：核心基线 96 文件、留痕变更 14 文件（含新增
+  `btf/data/margin.py`、`btf/data/unlock.py`）；`bt check` **10/10**（日志
+  `代码/logs/bt_check/20261224-073159`）。④ 文档计数终态自洽（`pytest --collect-only` 实测：
+  全量 **2340**＝非 L5 **2318** ＋ L5 **22**；按标记 `l1` 1493＋`l2` 307＋`l3` 84＋`l4` 89＋
+  `smoke` 15＝1988 已标层、另 330 未打层）：`btf/README.md` `tests/ 2340 项`；11 份架构文档
+  （README/01/03/04/05/07/09/11/14/16/17）关键计数与全部「工作区」行改「工作区 2026-12-24」、
+  全量 2340、非 L5 2318（保留 V1.2.4/V1.2.3 tag 快照历史值；`tables_meta 27 表`、15 命令族、
+  METRICS 等不变）；`test_doc_claim_guards.py` T-A/T-F 全绿（守卫文件零改动）。⑤ 终态门禁：
+  根 `pytest tests -q` **676/0F/0E/0S**；btf 全量 `pytest tests -q` **2340/0F/0E/14S**（含 L5
+  22 例，空载隔离单跑 514s；skip 为既有 13 + L5 `test_liq_precompute.py::test_thresholds_match_mirror`）；
+  `bt check` 10/10；`ruff check .` 0；`ruff format --check`（gate 口径）0；`gate.py --fast`
+  rc=0；依赖预算 8/8；`check_io_boundary.py --self-test --scan` 绿；只读锚点（`db_version.json`、
+  `experiments.jsonl`、`s3_wrapup_metrics.json`、`result.v1.json`、两缓存 parquet、
+  `db_maintenance_daily.bat`）逐位不变；`D:\全量数据` 零写入。
 - **REQ-20261222-01 G1（W1）`daily_basic` 白名单扩展 `turnover_rate_f`（2026-12-22）**：
   `btf/data/daily_basic.py::DAILY_BASIC_FIELDS` 与 `config/tables.py::DAILY_BASIC_PIT_FIELDS`
   同序扩为 6 元组（`pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`；

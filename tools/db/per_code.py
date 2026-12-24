@@ -31,7 +31,10 @@
 特殊豁免
 --------
 - 退市（`fund_basic.status == "D"`）→ 「豁免」，不参与红黄统计；
-- 上市 < 30 自然日 → 「观察」，不参与红黄统计（新码首次收录有滞后）。
+- 上市 < 30 自然日 → 「观察」，不参与红黄统计（新码首次收录有滞后）；
+- 源端冻结（`SOURCE_FREEZE_ENTRIES` 登记命中：`table` 匹配 + REIT + `latest <= frozen_until`
+  + 原判红/黄）→ 「源端冻结」，不计红黄/worst，`latest > frozen_until` 逐码自动解除，
+  `asof > review_by` 复核到期即失效回原判（REQ-20261223-05 U1）。
 
 ⚠ 本模块**只读**：不写数据、不写断点、不建数据目录。
 
@@ -74,6 +77,26 @@ VERDICT_YELLOW = "黄"
 VERDICT_OK = "正常"
 VERDICT_WATCH = "观察"
 VERDICT_EXEMPT = "豁免"
+VERDICT_FROZEN = "源端冻结"
+
+# 源端冻结登记（REQ-20261223-05 U1 / A-Q2 裁定：模块常量、零 IO 单源、可直接 monkeypatch）。
+#   命中条件（全满足）：entry["table"] == table；selector == "REIT" 且 _is_reit(code, fund_type)；
+#   latest <= frozen_until（8 位字符串比较）；asof_date <= review_by（用 asof 判定，不用系统时钟）。
+#   仅对原判 ∈ {红, 黄} 的行生效；latest > frozen_until 逐码自动解除；review_by 过期失效回原判。
+SOURCE_FREEZE_ENTRIES = (
+    {
+        "id": "SF-FUNDSHARE-REIT-20261223",
+        "table": "fund_share",
+        "selector": "REIT",
+        "frozen_until": "20261124",
+        "frozen_since": "20261125",
+        "source": "tushare.fund_share",
+        "reason": "REIT cohort 源端停更（508xxx latest=20261123 / 180xxx·181001 latest=20261124；Tushare 复核一致）",
+        "evidence": "REQ-20261222-02 01-线索 §一.2/§一.3；12-23 step7 实测 red=95",
+        "registered_date": "2026-12-23",
+        "review_by": "2027-01-31",
+    },
+)
 
 
 def _parse_date(v):
@@ -189,6 +212,27 @@ def _verdict(cohort, lag_td, latest_date, asof_date):
     return VERDICT_OK
 
 
+def _freeze_verdict(entries, table, code, fund_type, latest, asof_date):
+    """源端冻结命中返回 VERDICT_FROZEN，否则 None（不改原判；条目缺失/非法即不生效）。"""
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("table") != table:
+            continue
+        if entry.get("selector") != "REIT" or not _is_reit(code, fund_type):
+            continue
+        frozen_until = str(entry.get("frozen_until") or "")
+        if len(frozen_until) != 8 or not frozen_until.isdigit():
+            continue
+        if str(latest) > frozen_until:
+            continue
+        review_by = _parse_date(entry.get("review_by"))
+        if review_by is None or asof_date > review_by:
+            continue
+        return VERDICT_FROZEN
+    return None
+
+
 def build_report(table="fund_share", root=None, meta_dir=None, asof=None, top=20):
     """生成逐标的体检报告（纯函数，便于测试）。
 
@@ -246,6 +290,12 @@ def build_report(table="fund_share", root=None, meta_dir=None, asof=None, top=20
         else:
             cohort_show = cohort
             verdict = _verdict(cohort, lag_td, latest_date, asof_date)
+            if verdict in (VERDICT_RED, VERDICT_YELLOW):
+                frozen = _freeze_verdict(
+                    SOURCE_FREEZE_ENTRIES, table, code, fund_type, latest, asof_date
+                )
+                if frozen:
+                    verdict = frozen
 
         rows.append(
             {
@@ -271,13 +321,20 @@ def build_report(table="fund_share", root=None, meta_dir=None, asof=None, top=20
     }
     verdicts = {
         v: sum(1 for r in rows if r["verdict"] == v)
-        for v in (VERDICT_RED, VERDICT_YELLOW, VERDICT_OK, VERDICT_WATCH, VERDICT_EXEMPT)
+        for v in (
+            VERDICT_RED,
+            VERDICT_YELLOW,
+            VERDICT_OK,
+            VERDICT_WATCH,
+            VERDICT_EXEMPT,
+            VERDICT_FROZEN,
+        )
     }
-    # R3：worst 排除观察/豁免，红/黄优先、再按滞后倒序 ——
+    # R3：worst 排除观察/豁免/源端冻结，红/黄优先、再按滞后倒序 ——
     #   否则 472 只半年披露（lag 37 但正常）会把真正的日频红黄挤出前 20。
     _severity = {VERDICT_RED: 0, VERDICT_YELLOW: 1, VERDICT_OK: 2}
     worst = sorted(
-        (r for r in rows if r["verdict"] not in (VERDICT_EXEMPT, VERDICT_WATCH)),
+        (r for r in rows if r["verdict"] not in (VERDICT_EXEMPT, VERDICT_WATCH, VERDICT_FROZEN)),
         key=lambda r: (_severity.get(r["verdict"], 9), -r["lag_td"], r["ts_code"]),
     )[:top]
 
@@ -303,13 +360,18 @@ def build_report(table="fund_share", root=None, meta_dir=None, asof=None, top=20
             "half_year": {"red_age_days": HALF_YEAR_RED_AGE_DAYS, "month": [1, 7], "after_day": 30},
             "new_listing_days": NEW_LISTING_DAYS,
         },
-        "summary": {"red": verdicts[VERDICT_RED], "yellow": verdicts[VERDICT_YELLOW]},
+        "summary": {
+            "red": verdicts[VERDICT_RED],
+            "yellow": verdicts[VERDICT_YELLOW],
+            "frozen": verdicts[VERDICT_FROZEN],
+        },
         "cohorts": cohorts,
         "verdicts": verdicts,
         "worst": worst,
         "rows": rows,
         "red": [r for r in rows if r["verdict"] == VERDICT_RED],
         "yellow": [r for r in rows if r["verdict"] == VERDICT_YELLOW],
+        "frozen": [r for r in rows if r["verdict"] == VERDICT_FROZEN],
     }
 
 
@@ -339,6 +401,20 @@ def render(report):
         lines.append("  红: " + ", ".join(r["ts_code"] for r in report["red"][:20]))
     if report["yellow"]:
         lines.append("  黄: " + ", ".join(r["ts_code"] for r in report["yellow"][:20]))
+    frozen_n = report["verdicts"].get(VERDICT_FROZEN, 0)
+    if frozen_n:
+        entries = [
+            e
+            for e in SOURCE_FREEZE_ENTRIES
+            if isinstance(e, dict) and e.get("table") == report.get("table")
+        ]
+        until = "/".join(sorted({str(e.get("frozen_until")) for e in entries})) or "-"
+        review = "/".join(sorted({str(e.get("review_by")) for e in entries})) or "-"
+        lines.append(
+            f"  源端冻结: {frozen_n} 只（条件 table=={report['table']} & REIT & "
+            f"latest<=frozen_until={until}；复核到期 review_by={review}；"
+            "latest>frozen_until 自动解除）"
+        )
     return "\n".join(lines)
 
 

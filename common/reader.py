@@ -54,6 +54,8 @@ common/reader.py — 全量库统一读取层（布局无关）
   三表按 `(ts_code, end_date, report_type)` 取最新 `ann_date`，同公告日取 `update_flag` 数值大者。
 - 负滞后行默认排除；登记于 `config.NEGATIVE_LAG_EXCEPTIONS`（恰 3 行），
   `include_exceptions=True` 时追加返回；未登记负滞后/空 ann_date 走 stderr 告警，不静默剔除。
+  `include_exceptions=True` 且 `table != "fina_indicator"` 时，异常行按请求 `report_type` 过滤，
+  被过滤的非请求口径异常行若存在则 stderr 告警（不静默剔除）。
 """
 
 import bisect
@@ -78,6 +80,9 @@ from config import (
     INDUSTRY_PIT_LEVEL,
     INDUSTRY_PIT_SW2014_OUT_MAX,
     INDUSTRY_PIT_SWITCH_DATE,
+    MARGIN_PARTITION_START,
+    MARGIN_PIT_FIELDS,
+    MARGIN_START_DATE,
     MARKET_DATA_DIR,
     MONEYFLOW_AMOUNT_FACTOR,
     MONEYFLOW_PARTITION_START,
@@ -1009,9 +1014,26 @@ def _financial_pit_frame(
         result = normal
 
     if include_exceptions:
-        exc_mask = (~pit_ok) & available_at.notna() & avail_le
+        exc_mask = ((~pit_ok) & available_at.notna() & avail_le).astype(bool)
         if table != "fina_indicator":
-            exc_mask = exc_mask & (df["report_type"] == rt)
+            # 异常行只返回请求口径 report_type==rt；被过滤行不静默剔除（OBS-20261216-01）
+            rt_keep = (df["report_type"] == rt).fillna(False).astype(bool)
+            drop_mask = exc_mask & ~rt_keep
+            n_drop = int(drop_mask.sum())
+            if n_drop > 0:
+                samples = [
+                    tuple(str(v) for v in tup)
+                    for tup in df.loc[drop_mask, ["ts_code", "end_date", "ann_date", "report_type"]]
+                    .head(3)
+                    .itertuples(index=False, name=None)
+                ]
+                print(
+                    f"[common.reader] 财务 PIT {table}: report_type={rt} 异常行中 {n_drop} 行"
+                    f" report_type!=rt 被过滤（不静默剔除；样本"
+                    f"(ts_code,end_date,ann_date,report_type)={samples}）",
+                    file=sys.stderr,
+                )
+            exc_mask = exc_mask & rt_keep
         result = pd.concat([result, df[exc_mask]], ignore_index=True)
 
     out_cols = ["ts_code", "ann_date", "end_date", *meta_cols, "available_at", *extra_fields]
@@ -1331,8 +1353,9 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
 
     按 `trade_date` 年分区读取（`ts_code == code` 谓词下推至 parquet）；
     `available_at = trade_date`（T 日 EOD 收盘后可得）；字段白名单
-    `pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm`；`total_mv` 对外单位
-    **元**（×10000），`dv_ttm` 为百分数原值（不换算）；缺失值保留行位（NaN），
+    `pe_ttm / pb / total_mv / turnover_rate / turnover_rate_f / dv_ttm / circ_mv`；
+    `total_mv` / `circ_mv` 对外单位 **元**（×10000），`dv_ttm` 为百分数原值（不换算）；
+    缺失值保留行位（NaN），
     0/负值不剔除；该标的无命中 / `as_of` 早于 1990 分区起点返回同列空表
     （不抛错）。缺年文件抛 `PITPartitionMissingError`，缺列/非法日期/重复主键
     抛 `PITDataIntegrityError`。
@@ -1382,7 +1405,7 @@ def read_daily_basic_pit(code, as_of, fields=None, *, start_date=None, root=None
     out["available_at"] = df["trade_date"].astype("string")
     for f in req_fields:
         vals = pd.to_numeric(df[f], errors="coerce").astype("float64")
-        if f == "total_mv":
+        if f in ("total_mv", "circ_mv"):
             vals = vals * DAILY_BASIC_TOTAL_MV_FACTOR
         out[f] = vals
     for c in ("ts_code", "trade_date", "available_at"):
@@ -1450,6 +1473,63 @@ def read_moneyflow_pit(code, as_of, fields=None, *, start_date=None, root=None):
         elif f.endswith("_amount"):
             vals = vals * MONEYFLOW_AMOUNT_FACTOR
         out[f] = vals
+    for c in ("ts_code", "trade_date", "available_at"):
+        out[c] = out[c].astype("string")
+    out = out.sort_values("trade_date", kind="mergesort").reset_index(drop=True)
+    return out[["ts_code", "trade_date", "available_at", *req_fields]]
+
+
+def read_margin_pit(code, as_of, fields=None, *, start_date=None, root=None):
+    """margin_detail 两融明细 PIT 读取（REQ-20261223-05 U3-E；与 btf `margin_history` 同口径）。
+
+    按 `trade_date` 年分区读取（`ts_code == code` 谓词下推至 parquet）；
+    `available_at = trade_date`（T 日 EOD 收盘后可得）；字段白名单
+    `MARGIN_PIT_FIELDS`（8 数值列，全开）；**原值无换算**；缺失值保留行位（NaN），
+    0/负值不剔除；该标的无命中 / `as_of` 早于 2012 分区起点返回同列空表（不抛错）。
+    缺年文件抛 `PITPartitionMissingError`，缺列/非法日期/重复主键抛
+    `PITDataIntegrityError`。
+    """
+    label = "margin_detail"
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("read_margin_pit: code 必须是非空字符串（如 '000001.SZ'）")
+    _validate_as_of(as_of)
+    if fields is None:
+        req_fields = list(MARGIN_PIT_FIELDS)
+    else:
+        if (
+            not isinstance(fields, (list, tuple))
+            or not fields
+            or not all(isinstance(f, str) and f for f in fields)
+        ):
+            raise ValueError(
+                f"read_margin_pit: fields 必须为 None 或非空字符串列表/元组"
+                f"（字段白名单 {MARGIN_PIT_FIELDS}），收到 {fields!r}"
+            )
+        unknown = [f for f in fields if f not in MARGIN_PIT_FIELDS]
+        if unknown:
+            raise ValueError(f"read_margin_pit: 字段 {unknown} 不在白名单 {MARGIN_PIT_FIELDS}")
+        req_fields = list(dict.fromkeys(fields))
+    if start_date is None:
+        start_date = MARGIN_START_DATE
+    else:
+        _validate_ymd(start_date, "start_date")
+        if start_date > as_of:
+            raise ValueError(f"read_margin_pit: start_date={start_date} 不得晚于 as_of={as_of}")
+    root = root or MARKET_DATA_DIR
+
+    sym = code.strip()
+    years = range(max(int(start_date[:4]), MARGIN_PARTITION_START), int(as_of[:4]) + 1)
+    if len(years) == 0:
+        return _empty_pit_frame(req_fields)
+    tdir = os.path.join(root, "margin_detail")
+    read_cols = list(dict.fromkeys(["ts_code", "trade_date", *req_fields]))
+    df = _read_year_pit_tables(label, tdir, years, read_cols, sym, start_date, as_of)
+    df = df[(df["trade_date"] >= start_date) & (df["trade_date"] <= as_of)].reset_index(drop=True)
+
+    out = df[["ts_code", "trade_date"]].copy()
+    out["available_at"] = df["trade_date"].astype("string")
+    for f in req_fields:
+        out[f] = pd.to_numeric(df[f], errors="coerce").astype("float64")
     for c in ("ts_code", "trade_date", "available_at"):
         out[c] = out[c].astype("string")
     out = out.sort_values("trade_date", kind="mergesort").reset_index(drop=True)

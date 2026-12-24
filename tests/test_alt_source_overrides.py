@@ -158,6 +158,7 @@ _NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)  # 北京 2026-12-04 20:00
 
 def _vix_csv(n_rows=239, last_time="15:00:00") -> bytes:
     """构造 vix100.csv 正文：首行 9:30:00、末行 last_time，时刻唯一，含 #NUM!/空值。"""
+
     def _hhmm(day_minutes):
         return f"{day_minutes // 60}:{day_minutes % 60:02d}:00"
 
@@ -225,9 +226,7 @@ def test_vix_parse_does_not_raise_typeerror_on_str_dtype():
 def test_vix_updated_branch_normalizes_for_save():
     """更新分支经既有 normalize 后：239 行、注入 trade_date、列集与库内一致。"""
     lm = datetime(2026, 12, 4, 7, 5, tzinfo=UTC)
-    raw = sources.evaluate_vix100(
-        _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
-    )
+    raw = sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"})
     norm, _ = normalize(raw, get_spec("qvix_100etf_min"), req_date="20261204")
     assert len(norm) == 239
     assert list(norm.columns) == ["time", "qvix", "trade_date"]
@@ -259,18 +258,14 @@ def test_vix_pre_close_same_day_is_incomplete():
     """T1：同日 14:59:59（北京）+ 完整正文 → 时刻门槛拒绝。"""
     lm = datetime(2026, 12, 4, 6, 59, 59, tzinfo=UTC)  # 北京 14:59:59
     with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
-        sources.evaluate_vix100(
-            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
-        )
+        sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"})
     assert "早于 15:00" in str(ei.value)
 
 
 def test_vix_close_boundary_accepts_1500():
     """T2：同日 15:00:00（北京）→ 通过。"""
     lm = datetime(2026, 12, 4, 7, 0, 0, tzinfo=UTC)  # 北京 15:00:00
-    df = sources.evaluate_vix100(
-        _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
-    )
+    df = sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"})
     assert len(df) == 239
 
 
@@ -281,9 +276,7 @@ def test_vix_previous_day_1500_is_date_branch():
     """
     lm = datetime(2026, 12, 3, 7, 0, 0, tzinfo=UTC)  # 北京 2026-12-03 15:00
     with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
-        sources.evaluate_vix100(
-            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
-        )
+        sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"})
     assert "不等于最近已收盘交易日" in str(ei.value)
     assert "早于 15:00" not in str(ei.value)
 
@@ -292,9 +285,7 @@ def test_vix_pre_open_real_gap_is_incomplete():
     """T5：同日 09:00（北京）+ 完整正文 → 时刻门槛拒绝（本单真实缺口）。"""
     lm = datetime(2026, 12, 4, 1, 0, 0, tzinfo=UTC)  # 北京 09:00
     with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
-        sources.evaluate_vix100(
-            _headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"}
-        )
+        sources.evaluate_vix100(_headers(lm), _vix_csv(), now=_NOW, allowed_dates={"20261204"})
     assert "早于 15:00" in str(ei.value)
 
 
@@ -302,9 +293,7 @@ def test_vix_time_gate_precedes_structure_check():
     """T6：14:59 + 非法正文 → 时刻门槛错误，证明先于结构校验。"""
     lm = datetime(2026, 12, 4, 6, 59, 0, tzinfo=UTC)  # 北京 14:59
     with pytest.raises(sources.SOURCE_INCOMPLETE) as ei:
-        sources.evaluate_vix100(
-            _headers(lm), b"bad", now=_NOW, allowed_dates={"20261204"}
-        )
+        sources.evaluate_vix100(_headers(lm), b"bad", now=_NOW, allowed_dates={"20261204"})
     assert "早于 15:00" in str(ei.value)
     assert "行数异常" not in str(ei.value)
 
@@ -416,9 +405,7 @@ def test_run_spec_time_gate_rejects_without_save_or_checkpoint(monkeypatch):
     lim = AltRateLimiter(verbose=False, watchdog_timeout=5)
     monkeypatch.setattr(lim, "wait", lambda url: 0.0)
 
-    res = run_spec(
-        sp, lim, ckpt, dry_run=False, force=False, verbose=False, target_date="20261204"
-    )
+    res = run_spec(sp, lim, ckpt, dry_run=False, force=False, verbose=False, target_date="20261204")
 
     assert res["ok"] is False
     assert res["errors"] and res["errors"][0].startswith("SOURCE_INCOMPLETE")

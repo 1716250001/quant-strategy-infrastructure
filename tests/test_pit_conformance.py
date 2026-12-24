@@ -22,8 +22,10 @@ if _BTF_ROOT not in sys.path:
 from btf.data import daily_basic as btf_db  # noqa: E402
 from btf.data import fundamentals_pit as btf_fp  # noqa: E402
 from btf.data import industry as btf_ind  # noqa: E402
+from btf.data import margin as btf_mg  # noqa: E402
 from btf.data import moneyflow as btf_mf  # noqa: E402
 from btf.data.tables_meta import DAILY_BASIC as BTF_DAILY_BASIC  # noqa: E402
+from btf.data.tables_meta import MARGIN as BTF_MARGIN  # noqa: E402
 from btf.data.tables_meta import MONEYFLOW as BTF_MONEYFLOW  # noqa: E402
 from btf.domain.types import TradingDate as BtfTradingDate  # noqa: E402
 
@@ -84,6 +86,28 @@ def test_cf2_constants_and_unit_conversion():
     assert "turnover_rate_f" in config.DAILY_BASIC_PIT_FIELDS
     assert btf_db.UNIT_FACTORS.get("turnover_rate_f", 1.0) == 1.0
     assert "turnover_rate_f" not in conversions
+    # REQ-20261223-05（U3-E）：circ_mv 两侧白名单（7 元组同序）+ 换算 ×10000
+    assert config.DAILY_BASIC_PIT_FIELDS == (
+        "pe_ttm",
+        "pb",
+        "total_mv",
+        "turnover_rate",
+        "turnover_rate_f",
+        "dv_ttm",
+        "circ_mv",
+    )
+    assert "circ_mv" in btf_db.DAILY_BASIC_FIELDS
+    assert btf_db.UNIT_FACTORS.get("circ_mv") == 10000.0
+    assert conversions.get("circ_mv") == 10000.0
+    # REQ-20261223-05（U3-E）：margin_detail 两侧白名单 / 起点 / 分区起点 / 无换算
+    assert btf_mg.MARGIN_FIELDS == config.MARGIN_PIT_FIELDS
+    assert len(config.MARGIN_PIT_FIELDS) == 8
+    assert BTF_MARGIN.start == config.MARGIN_START_DATE
+    assert config.MARGIN_START_DATE == "20120104"
+    assert config.MARGIN_PARTITION_START == 2012
+    mg_conv = {c.field: c.factor for c in BTF_MARGIN.conversions}
+    assert mg_conv == {}
+    assert btf_mg.UNIT_FACTORS == mg_conv
     # REQ-20261217-02：moneyflow 两侧白名单 / 起点 / 换算 双源对拍
     assert btf_mf.MONEYFLOW_FIELDS == config.MONEYFLOW_PIT_FIELDS
     assert BTF_MONEYFLOW.start == config.MONEYFLOW_START_DATE
@@ -128,14 +152,8 @@ def test_cf2_constants_and_unit_conversion():
     # REQ-20261221-01：REVISION_POLICY 扩 4 表（既有 4 条零改动）
     assert config.REVISION_POLICY["daily_basic"] == "single_snapshot_latest_only"
     assert config.REVISION_POLICY["moneyflow"] == "single_snapshot_latest_only"
-    assert (
-        config.REVISION_POLICY["forecast"]
-        == "multi_version_by_update_flag_latest_by_ann_date"
-    )
-    assert (
-        config.REVISION_POLICY["express"]
-        == "multi_version_by_update_flag_latest_by_ann_date"
-    )
+    assert config.REVISION_POLICY["forecast"] == "multi_version_by_update_flag_latest_by_ann_date"
+    assert config.REVISION_POLICY["express"] == "multi_version_by_update_flag_latest_by_ann_date"
 
 
 # ============================================================
@@ -176,9 +194,7 @@ def test_cf3_fundamental_loader_matches_common_reader():
         fbtf = {
             p.end_date.to_ymd(): (
                 p.available_at,
-                None
-                if p.values["roe_yearly"] is None
-                else float(p.values["roe_yearly"]),
+                None if p.values["roe_yearly"] is None else float(p.values["roe_yearly"]),
             )
             for p in fpts
         }
@@ -245,9 +261,7 @@ def test_cf5_real_revenue_yoy_sampling_and_product():
     assert abs(float(or_row["or_yoy"]) - yoy) <= 0.0001  # 仅披露对照，不混用
 
     prod = (
-        Path(config.FACTOR_VALUE_DIR)
-        / "factor_name=revenue_yoy"
-        / "factor_version=revenue_yoy.v1"
+        Path(config.FACTOR_VALUE_DIR) / "factor_name=revenue_yoy" / "factor_version=revenue_yoy.v1"
     )
     if not (prod / "_manifest.json").exists():
         pytest.skip("真实 revenue_yoy.v1 产物缺失（待 M3 总控落盘）")
@@ -313,9 +327,7 @@ def test_cf7_daily_basic_loader_matches_reader():
     assert df_etf.empty
 
     # pe_ttm 空值点两侧均 None/NaN（行位保留）：000002.SZ @20261216
-    df2 = reader.read_daily_basic_pit(
-        "000002.SZ", "20261216", fields=["pe_ttm", "pb"], root=root
-    )
+    df2 = reader.read_daily_basic_pit("000002.SZ", "20261216", fields=["pe_ttm", "pb"], root=root)
     rows = df2[df2["trade_date"] == "20261216"]
     assert len(rows) == 1
     assert pd.isna(rows.iloc[0]["pe_ttm"])
@@ -354,20 +366,22 @@ def test_cf7_daily_basic_loader_matches_reader():
 def test_cf8_moneyflow_loader_matches_reader():
     root = config.MARKET_DATA_DIR
     loader = btf_mf.MoneyflowLoader(root=Path(root))
+    # 动态 as_of = loader 序列最后日期（REQ-20261223-05 CF8；不硬编码最大日期）
+    dates_ref, _ = loader("000001.SZ", "net_mf_amount")
+    assert dates_ref
+    as_of = dates_ref[-1].to_ymd()
     fields = ["buy_sm_vol", "buy_sm_amount", "net_mf_vol", "net_mf_amount"]
-    df = reader.read_moneyflow_pit("000001.SZ", "20261216", fields=fields, root=root)
+    df = reader.read_moneyflow_pit("000001.SZ", as_of, fields=fields, root=root)
     last = df.iloc[-1]
-    assert str(last["trade_date"]) == "20261216"
+    assert str(last["trade_date"]) == as_of
     for field in fields:
         dates, values = loader("000001.SZ", field)
-        idx = {d.to_ymd(): i for i, d in enumerate(dates)}["20261216"]
+        idx = {d.to_ymd(): i for i, d in enumerate(dates)}[as_of]
         assert values[idx] == pytest.approx(float(last[field]), rel=1e-12)
 
     # 全序列逐点对拍（日期 + 值；NaN 两侧 None）：000001.SZ net_mf_amount
     dates, values = loader("000001.SZ", "net_mf_amount")
-    full = reader.read_moneyflow_pit(
-        "000001.SZ", "20261216", fields=["net_mf_amount"], root=root
-    )
+    full = reader.read_moneyflow_pit("000001.SZ", as_of, fields=["net_mf_amount"], root=root)
     assert [d.to_ymd() for d in dates] == [str(x) for x in full["trade_date"]]
     for v, rv in zip(values, full["net_mf_amount"], strict=True):
         if pd.isna(rv):
@@ -377,17 +391,62 @@ def test_cf8_moneyflow_loader_matches_reader():
 
     # ETF：btf ((), ()) vs common 空 DataFrame
     assert loader("510300.SH", "net_mf_amount") == ((), ())
-    assert reader.read_moneyflow_pit(
-        "510300.SH", "20261216", fields=["net_mf_amount"], root=root
-    ).empty
+    assert reader.read_moneyflow_pit("510300.SH", as_of, fields=["net_mf_amount"], root=root).empty
 
     # 缺值点两侧均 None/NaN（行位保留）：600774.SH @20100104 net_mf_amount
     d3, v3 = loader("600774.SH", "net_mf_amount")
     i3 = {d.to_ymd(): i for i, d in enumerate(d3)}["20100104"]
     assert v3[i3] is None
-    df3 = reader.read_moneyflow_pit(
-        "600774.SH", "20100131", fields=["net_mf_amount"], root=root
-    )
+    df3 = reader.read_moneyflow_pit("600774.SH", "20100131", fields=["net_mf_amount"], root=root)
     rows3 = df3[df3["trade_date"] == "20100104"]
     assert len(rows3) == 1
     assert pd.isna(rows3.iloc[0]["net_mf_amount"])
+
+
+# ============================================================
+# CF9（REQ-20261223-05）：margin_detail btf loader vs common.reader
+# ============================================================
+@pytest.mark.slow
+def test_cf9_margin_loader_matches_reader():
+    root = config.MARKET_DATA_DIR
+    loader = btf_mg.MarginLoader(root=Path(root))
+    fields = list(config.MARGIN_PIT_FIELDS)
+    # 动态 as_of = loader 序列最后日期（不硬编码最大日期）
+    dates_ref, _ = loader("000001.SZ", "rqye")
+    assert dates_ref
+    as_of = dates_ref[-1].to_ymd()
+    df = reader.read_margin_pit("000001.SZ", as_of, fields=fields, root=root)
+    assert [d.to_ymd() for d in dates_ref] == [str(x) for x in df["trade_date"]]
+    assert str(df.iloc[-1]["trade_date"]) == as_of
+    for field in fields:
+        dates, values = loader("000001.SZ", field)
+        assert [d.to_ymd() for d in dates] == [d.to_ymd() for d in dates_ref]
+        for v, rv in zip(values, df[field], strict=True):
+            if pd.isna(rv):
+                assert v is None
+            else:
+                assert v == pytest.approx(float(rv), rel=1e-12)
+    # 锚点 20261222（如落在序列内）：rqye / rzye 原值
+    idx = {d.to_ymd(): i for i, d in enumerate(dates_ref)}
+    if "20261222" in idx:
+        _, v_rq = loader("000001.SZ", "rqye")
+        _, v_rz = loader("000001.SZ", "rzye")
+        i22 = idx["20261222"]
+        assert v_rq[i22] == pytest.approx(229_346_009.0)
+        assert v_rz[i22] == pytest.approx(4_199_992_899.0)
+
+    # ETF：510050.SH 两侧非空且一致（最后日期逐字段对拍）
+    for field in fields:
+        d_etf, v_etf = loader("510050.SH", field)
+        assert d_etf
+        last_day = d_etf[-1].to_ymd()
+        df_etf = reader.read_margin_pit("510050.SH", last_day, fields=[field], root=root)
+        assert str(df_etf.iloc[-1]["trade_date"]) == last_day
+        if pd.isna(df_etf.iloc[-1][field]):
+            assert v_etf[-1] is None
+        else:
+            assert v_etf[-1] == pytest.approx(float(df_etf.iloc[-1][field]), rel=1e-12)
+
+    # 无该 symbol：两侧均空
+    assert loader("000000.SZ", "rqye") == ((), ())
+    assert reader.read_margin_pit("000000.SZ", as_of, fields=["rqye"], root=root).empty

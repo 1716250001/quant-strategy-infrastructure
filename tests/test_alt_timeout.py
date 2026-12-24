@@ -214,9 +214,7 @@ def test_run_deadline_stops_and_marks_sentinel(monkeypatch, capsys):
     assert len(sentinels) == 1
     assert sentinels[0]["unexecuted"] == [sp2.name]
     assert not any(r.get("table") == sp2.name for r in results)
-    assert not any(
-        r.get("table") == sp2.name and r.get("action") == "skip" for r in results
-    )
+    assert not any(r.get("table") == sp2.name and r.get("action") == "skip" for r in results)
     assert "总预算耗尽" in out
 
 

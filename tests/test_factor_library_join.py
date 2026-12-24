@@ -470,6 +470,109 @@ def test_u11_regress_complete_case():
 
 
 # ============================================================
+# OBS-20261217-06：regress() min_valid / dropna（与 load_factors 同语义/同校验）
+# ============================================================
+def _u11_panel():
+    idx = [f"2020{i:04d}" for i in range(300)]
+    rng = np.random.default_rng(7)
+    f1 = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+    f2 = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+    micro = pd.Series(0.5 * f1.values + rng.normal(0, 0.005, 300), index=idx)
+    micro.iloc[::15] = np.nan  # 20 个缺失日
+    fund = 0.6 * f1 + 0.3 * f2 + pd.Series(rng.normal(0, 0.005, 300), index=idx)
+    return fund, pd.DataFrame({"f1": f1, "f2": f2, "微盘": micro})
+
+
+def _old_regress(fund_ret, factors):
+    j = pd.concat([fund_ret.rename("f"), factors], axis=1, join="inner").dropna()
+    if len(j) < 250:
+        return None
+    fc = list(factors.columns)
+    x = np.column_stack([np.ones(len(j))] + [j[c].values for c in fc])
+    y = j["f"].values
+    cf, *_ = np.linalg.lstsq(x, y, rcond=None)
+    resid = y - x @ cf
+    n, k = x.shape
+    s2 = resid @ resid / (n - k)
+    se = np.sqrt(s2 * np.linalg.inv(x.T @ x)[0, 0])
+    return {
+        "alpha_comp": (1 + cf[0]) ** 245 - 1,
+        "alpha_lin": cf[0] * 245,
+        "t": cf[0] / se,
+        "r2": 1 - np.var(resid) / np.var(y),
+        "n": len(j),
+        "betas": {c: cf[1 + i] for i, c in enumerate(fc)},
+        "cors": {c: float(j["f"].corr(j[c])) for c in fc},
+    }
+
+
+def test_obs06_regress_default_bitwise_equals_old():
+    fund, factors = _u11_panel()
+    old = _old_regress(fund, factors)
+    new_default = fl.regress(fund, factors)
+    assert new_default == old  # 逐位一致
+    assert new_default["n"] == 280
+    assert fl.regress(fund, factors, min_valid=3) == old  # dropna=True 允许 min_valid=列数
+    sig = inspect.signature(fl.regress)
+    assert sig.parameters["min_valid"].default == 0
+    assert sig.parameters["min_valid"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["dropna"].default is True
+    assert sig.parameters["dropna"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_obs06_regress_dropna_false_keeps_union_rows():
+    fund, factors = _u11_panel()
+    # outer 并集 300 行（微盘 20 个缺失日仍计入 n）
+    res = fl.regress(fund, factors, dropna=False, min_valid=0)
+    assert res is not None and res["n"] == 300
+    res2 = fl.regress(fund, factors, dropna=False, min_valid=2)
+    assert res2 is not None and res2["n"] == 300
+    # 估计算子只依赖非缺失行：与默认 complete-case 结果一致
+    res_def = fl.regress(fund, factors)
+    assert res["alpha_comp"] == pytest.approx(res_def["alpha_comp"])
+    assert res["t"] == pytest.approx(res_def["t"])
+    assert res["r2"] == pytest.approx(res_def["r2"])
+    assert res["betas"] == pytest.approx(res_def["betas"])
+    # fund 独有日期进入并集全行
+    fund_extra = fund.copy()
+    fund_extra.loc["20991231"] = 0.001
+    res3 = fl.regress(fund_extra, factors, dropna=False, min_valid=0)
+    assert res3 is not None and res3["n"] == 301
+
+
+def test_obs06_regress_dropna_false_min_valid_filters_rows():
+    idx = [f"2020{i:04d}" for i in range(300)]
+    rng = np.random.default_rng(13)
+    f1 = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+    f2 = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+    f3 = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+    f2.iloc[280:] = np.nan
+    f3.iloc[280:] = np.nan  # 末 20 行仅 f1 非缺失（1 个因子）
+    fund = 0.6 * f1 + 0.3 * f2 + pd.Series(rng.normal(0, 0.005, 300), index=idx)
+    factors = pd.DataFrame({"f1": f1, "f2": f2, "f3": f3})
+    r0 = fl.regress(fund, factors, dropna=False, min_valid=0)
+    r2 = fl.regress(fund, factors, dropna=False, min_valid=2)
+    assert r0 is not None and r0["n"] == 300
+    assert r2 is not None and r2["n"] == 280  # 仅 1 个因子的 20 行被过滤
+
+
+def test_obs06_regress_args_validation():
+    fund, factors = _u11_panel()
+    with pytest.raises(ValueError):
+        fl.regress(fund, factors, min_valid=-1)
+    with pytest.raises(ValueError):
+        fl.regress(fund, factors, min_valid=4)
+    with pytest.raises(ValueError):
+        fl.regress(fund, factors, min_valid=99)
+    with pytest.raises(ValueError):
+        fl.regress(fund, factors, min_valid=1)  # dropna=True 冲突（ncol=3）
+    with pytest.raises(ValueError):
+        fl.regress(fund, factors, min_valid=2)  # dropna=True 冲突（ncol=3）
+    # dropna=True + min_valid=3 合法
+    assert fl.regress(fund, factors, min_valid=3) is not None
+
+
+# ============================================================
 # U10：真实只读 slow（T1/T2/T3/T5 快照锚点）
 # ============================================================
 RUN_DIR = r"D:\量化策略\回测产物\runs\20261216_123300_a4244e"

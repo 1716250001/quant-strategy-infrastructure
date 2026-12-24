@@ -21,6 +21,7 @@
     scan                {"scanned_files": int, "strategy_source_missing": bool}
     whitelist           {"source": str, "ok": bool, "data": dict | None, "error": str}
     evidence_files      [相对路径]（evidence 目录下存在且非空的文件，用于签字 evidence_path 校验）
+    evidence_root       evidence 目录根（可选；用于签字 evidence_path resolve 后的越界判定）
 
 输出：`selfcheck_report.json` 的结构 dict（`selfcheck.v1`，§3.9）。同输入 ⇒ 同输出
 （不读墙钟/环境；JSON 由调用方 `sort_keys=True` 落盘）。
@@ -33,6 +34,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from btf.analytics import inference
@@ -798,9 +800,6 @@ def _scan_nodes(nodes: Sequence[ast.AST], *, path: str, safe: set[str]) -> list[
                 ):
                     add("SCALER_FIT", node, f".{fn.attr}(...) 于全样本缩放/降维器")
         # WINSORIZE_FULL
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if "winsor" in node.name.lower():
-                add("WINSORIZE_FULL", node, f"winsorize 函数定义：{node.name}")
         if isinstance(node, ast.Attribute) and "winsor" in node.attr.lower():
             add("WINSORIZE_FULL", node, f"winsorize 属性：{node.attr}")
         if isinstance(node, ast.Name) and "winsor" in node.id.lower():
@@ -956,8 +955,14 @@ def _apply_whitelist(
 # ─────────────────────────────────────────────────────────────
 # 签字（signoff）校验（§3.5）
 # ─────────────────────────────────────────────────────────────
-def _safe_relative_evidence(raw: Any, evidence_files: set[str]) -> tuple[str | None, str]:
-    """evidence_path 安全校验：相对路径、无 `..`、非绝对、存在且非空。"""
+def _safe_relative_evidence(
+    raw: Any, evidence_files: set[str], evidence_root: Path | None = None
+) -> tuple[str | None, str]:
+    """evidence_path 安全校验：相对路径、无 `..`、非绝对、存在且非空、解析后不越出 evidence 根。
+
+    evidence_root 缺省取当前工作目录；仅做路径 resolve 边界判定（读 symlink 元数据），
+    不读/写文件内容。
+    """
     if not _nonempty_str(raw):
         return None, "evidence_path 须为非空相对路径"
     text = str(raw)
@@ -969,10 +974,20 @@ def _safe_relative_evidence(raw: Any, evidence_files: set[str]) -> tuple[str | N
     normalized = "/".join(parts)
     if normalized not in evidence_files:
         return None, f"evidence_path 不存在或为空：{normalized}"
+    root = (evidence_root if evidence_root is not None else Path.cwd()).resolve()
+    target = (root / normalized).resolve()
+    if not target.is_relative_to(root):
+        return None, f"evidence_path 解析后越出 evidence 目录：{normalized}"
     return normalized, ""
 
 
-def validate_signoff_record(data: Any, *, as_of: str, evidence_files: set[str]) -> dict[str, Any]:
+def validate_signoff_record(
+    data: Any,
+    *,
+    as_of: str,
+    evidence_files: set[str],
+    evidence_root: Path | None = None,
+) -> dict[str, Any]:
     """校验单条签字 JSON；返回校验结果 dict（含 item_id/role/decision/summary）。"""
     as_of_d = date.fromisoformat(as_of)
 
@@ -1044,7 +1059,9 @@ def validate_signoff_record(data: Any, *, as_of: str, evidence_files: set[str]) 
             )
         if expires_d < signed_d:
             return fail("invalid_signoff", "expires_at 不得早于 signed_at", **base)
-    normalized, ev_msg = _safe_relative_evidence(data.get("evidence_path"), evidence_files)
+    normalized, ev_msg = _safe_relative_evidence(
+        data.get("evidence_path"), evidence_files, evidence_root
+    )
     if normalized is None:
         return fail("invalid_evidence_path", ev_msg, **base)
     structural = True
@@ -1089,6 +1106,7 @@ def _validate_signoffs(
     *,
     as_of: str,
     evidence_files: set[str],
+    evidence_root: Path | None = None,
     global_errors: list[str],
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
@@ -1117,7 +1135,10 @@ def _validate_signoffs(
                 global_errors.append(message)
             continue
         result = validate_signoff_record(
-            entry.get("data"), as_of=as_of, evidence_files=evidence_files
+            entry.get("data"),
+            as_of=as_of,
+            evidence_files=evidence_files,
+            evidence_root=evidence_root,
         )
         result["file"] = filename
         if result["item_id"] is None:
@@ -1644,6 +1665,10 @@ class _Evaluator:
         evidence = payload.get("evidence") or {}
         self.evidence: dict[str, Any] = dict(evidence) if isinstance(evidence, Mapping) else {}
         self.evidence_files: set[str] = {str(x) for x in (payload.get("evidence_files") or [])}
+        evidence_root_raw = payload.get("evidence_root")
+        self.evidence_root: Path | None = (
+            Path(str(evidence_root_raw)) if evidence_root_raw not in (None, "") else None
+        )
         self.sources: dict[str, str] = {
             str(k): str(v) for k, v in (payload.get("sources") or {}).items()
         }
@@ -1671,6 +1696,7 @@ class _Evaluator:
             [dict(s) for s in raw_signoffs if isinstance(s, Mapping)],
             as_of=self.as_of,
             evidence_files=self.evidence_files,
+            evidence_root=self.evidence_root,
             global_errors=self.global_errors,
         )
 
@@ -1933,10 +1959,11 @@ class _Evaluator:
         )
 
     def item_6(self, item: Mapping[str, Any]) -> dict[str, Any]:
+        extra_tables = list(((self.config.get("data") or {}).get("extra_tables")) or [])
         m = {
             "time_field": "available_at",
             "knowledge_time_mapping": "available_at≡knowledge_time",
-            "extra_tables": ["fundamentals_pit", "daily_basic", "moneyflow"],
+            "extra_tables": extra_tables,
         }
         ok, code, reason, _ = self._required_tests_ok(item)
         if not ok:

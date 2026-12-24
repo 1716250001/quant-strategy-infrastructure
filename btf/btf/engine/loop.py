@@ -363,6 +363,9 @@ class Engine:
         top_list_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
         | None = None,
         holder_trade_loader: Callable[..., Sequence[Any]] | None = None,
+        margin_loader: Callable[[str, str], tuple[Sequence[TradingDate], Sequence[float | None]]]
+        | None = None,
+        unlock_loader: Callable[..., Any] | None = None,
     ):
         if delisted_settlement not in ("carry", "writeoff", "writeoff_at_delist"):
             raise ValueError(
@@ -408,6 +411,11 @@ class Engine:
         #: 策略调用对应访问器时 **fail-loud**（`RuntimeError`）。
         self._top_list_loader = top_list_loader
         self._holder_trade_loader = holder_trade_loader
+        #: **REQ-20261223-05 U3**：策略层两融/解禁访问器的 run 级装载器
+        #: （`runtime._run_engine` 构造并注入，生命周期＝一次 run）。None ⇒
+        #: 策略调用对应访问器时 **fail-loud**（`RuntimeError`）。
+        self._margin_loader = margin_loader
+        self._unlock_loader = unlock_loader
         #: 运行期填充（降级披露 + 基准日）。
         self._price_view_ref: TradingDate | None = None
         self._feed = feed
@@ -949,6 +957,8 @@ class Engine:
             industry_loader=self._industry_loader,
             top_list_loader=self._top_list_loader,
             holder_trade_loader=self._holder_trade_loader,
+            margin_loader=self._margin_loader,
+            unlock_loader=self._unlock_loader,
         )
 
 

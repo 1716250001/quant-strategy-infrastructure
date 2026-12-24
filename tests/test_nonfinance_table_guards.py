@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-
 from btf.data.core import YearTableStore
 from btf.data.quality import _full_day_suspensions
+
 from config.tables import DEPRECATED_TABLES, SNAPSHOT_ONLY_TABLES
 
 CODE_ROOT = Path(__file__).resolve().parents[1]

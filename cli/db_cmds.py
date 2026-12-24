@@ -399,9 +399,7 @@ def cmd_db_stale_fix(args):
     det = detect()
     total = sum(len(x["stale"]) for x in det)
     total_late = sum(len(x["stale_late"]) for x in det)
-    outliers = [
-        {"table": x["table"], **ev} for x in det for ev in x.get("evidence") or []
-    ]
+    outliers = [{"table": x["table"], **ev} for x in det for ev in x.get("evidence") or []]
 
     receipt = {
         "dry_run": not apply,

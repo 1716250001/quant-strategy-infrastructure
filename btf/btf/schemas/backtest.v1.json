@@ -125,8 +125,18 @@
         "extra_tables": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["daily_basic", "fina_indicator", "income", "index_classify", "index_daily", "index_dailybasic", "index_member_hist", "index_weight", "moneyflow", "stk_holdertrade", "top_list"] },
-          "description": "额外纳入 data_version 指纹的表（REQ-20261213-02；REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +moneyflow；REQ-20261222-01 扩为 11 表 +stk_holdertrade/top_list）：策略经 ctx 访问器（index_history/valuation_history/fundamental_history/daily_basic_history/moneyflow_history/industry/top_list_history/holder_trade_events）或注入实际读取、但不在基础表集内的外部输入表；声明即契约（表缺失/零行 ⇒ 装配期 ConfigError）。白名单与 btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED 双处同源；index_daily 已由 report.benchmark 纳入时重复声明幂等"
+          "items": { "enum": ["daily_basic", "fina_indicator", "income", "index_classify", "index_daily", "index_dailybasic", "index_member_hist", "index_weight", "margin_detail", "moneyflow", "stk_holdertrade", "top_list"] },
+          "description": "额外纳入 data_version 指纹的表（REQ-20261213-02；REQ-20261216-01 扩为 8 表；REQ-20261217-02 扩为 9 表 +moneyflow；REQ-20261222-01 扩为 11 表 +stk_holdertrade/top_list；REQ-20261223-05 扩为 12 表 +margin_detail）：策略经 ctx 访问器（index_history/valuation_history/fundamental_history/daily_basic_history/moneyflow_history/industry/top_list_history/holder_trade_events/margin_history）或注入实际读取、但不在基础表集内的外部输入表；声明即契约（表缺失/零行 ⇒ 装配期 ConfigError）。解禁外部缓存不走 extra_tables（经 data.unlock_cache 独立声明）。白名单与 btf/data/tables_meta.py::EXTRA_TABLES_ALLOWED 双处同源；index_daily 已由 report.benchmark 纳入时重复声明幂等"
+        },
+        "unlock_cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          },
+          "description": "每日期外部解禁缓存（只读单文件；无默认路径，声明即读盘契约；sha256 必配并对文件实算校验；REQ-20261223-05 W4）"
         },
         "quality": {
           "type": "object",

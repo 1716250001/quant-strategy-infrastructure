@@ -555,8 +555,9 @@ def run_daily_update(
     if micro_failed:
         failed_tables.append("micro_index")
         print("  [✗] micro_index       派生重建失败")
+    total_fail = fail_n + (1 if micro_failed else 0)
     elapsed = time.time() - t_all
-    print(f"\n  成功={ok_n} 失败={fail_n} | 总耗时={elapsed / 60:.1f} 分钟")
+    print(f"\n  成功={ok_n} 失败={total_fail} | 总耗时={elapsed / 60:.1f} 分钟")
     print(f"  断点文件: {cp.path}")
 
     # D4：关键失败必须同时进日志文件（`chichao.log` 原为 0 字节 —— print
@@ -565,7 +566,7 @@ def run_daily_update(
         from common.logging_setup import log_event
 
         log_event(
-            f"[daily_update] target={target_date} ok={ok_n} fail={fail_n} "
+            f"[daily_update] target={target_date} ok={ok_n} fail={total_fail} "
             f"failed={sorted(set(failed_tables))} "
             f"partial_core={partial_core} partial_extend={partial_extend} "
             f"gap_s={t_all - t_step1:.1f} run_s={elapsed:.1f}"
@@ -617,7 +618,7 @@ def run_daily_update(
             except Exception as e:
                 print(f"  [WARN] db_version 记录失败（不影响主流程）: {str(e)[:80]}")
 
-    return {"ok": ok_n, "fail": fail_n + (1 if micro_failed else 0), "rows": 0}
+    return {"ok": ok_n, "fail": total_fail, "rows": 0}
 
 
 def _report_permission_denied(dry_run=False):
